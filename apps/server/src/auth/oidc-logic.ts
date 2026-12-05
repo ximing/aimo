@@ -351,3 +351,19 @@ export function realmOf(issuer: string): { origin: string; realm: string } {
   if (!realm) throw new Error('realm');
   return { origin: url.origin, realm };
 }
+
+const KEYCLOAK_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function keycloakCreatedUserId(location: string, origin: string, realm: string): string | null {
+  try {
+    const url = new URL(location);
+    if (url.origin !== origin) return null;
+    const path = decodeURIComponent(url.pathname).replace(/\/$/, '');
+    const prefix = `/admin/realms/${realm}/users/`;
+    if (!path.startsWith(prefix)) return null;
+    const id = path.slice(prefix.length);
+    return KEYCLOAK_USER_ID.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}

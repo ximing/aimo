@@ -5,6 +5,7 @@ import {
   bigint,
   timestamp,
   index,
+  uniqueIndex,
   boolean,
 } from 'drizzle-orm/mysql-core';
 
@@ -34,6 +35,7 @@ export const users = mysqlTable(
   },
   (table) => ({
     emailIdx: index('email_idx').on(table.email),
+    emailActiveIdx: uniqueIndex('users_email_active_uidx').on(table.email, table.deletedAt),
     phoneIdx: index('phone_idx').on(table.phone),
     deletedAtIdx: index('deleted_at_idx').on(table.deletedAt),
   })

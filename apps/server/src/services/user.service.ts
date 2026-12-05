@@ -19,6 +19,19 @@ import type { User, NewUser } from '../db/schema/users.js';
 // Default category name for new users
 const DEFAULT_CATEGORY_NAME = '日记';
 
+export class DuplicateEmailError extends Error {
+  constructor() {
+    super('User with this email already exists');
+    this.name = 'DuplicateEmailError';
+  }
+}
+
+function isDuplicateEmail(error: unknown): boolean {
+  const code = (error as { code?: string; cause?: { code?: string } }).code
+    ?? (error as { cause?: { code?: string } }).cause?.code;
+  return code === 'ER_DUP_ENTRY';
+}
+
 @Service()
 export class UserService {
   constructor(private categoryService: CategoryService) {}
@@ -30,16 +43,14 @@ export class UserService {
       // Check if user with email already exists
       if (userData.email) {
         const existingUser = await this.findUserByEmail(userData.email);
-        if (existingUser) {
-          throw new Error('User with this email already exists');
-        }
+        if (existingUser) throw new DuplicateEmailError();
       }
 
       // Create new user record
       const uid = userData.uid || generateUid();
       const newUser: NewUser = {
         uid,
-        email: userData.email,
+        email: userData.email ? normalizeEmail(userData.email) ?? userData.email : userData.email,
         phone: userData.phone,
         password: userData.password,
         salt: userData.salt,
@@ -49,7 +60,12 @@ export class UserService {
       };
 
       // Insert user into MySQL
-      await db.insert(users).values(newUser);
+      try {
+        await db.insert(users).values(newUser);
+      } catch (error) {
+        if (isDuplicateEmail(error)) throw new DuplicateEmailError();
+        throw error;
+      }
 
       // Fetch the created user to get auto-generated timestamps
       const [createdUser] = await db

@@ -21,6 +21,7 @@ import {
   endpointAllowed,
   idTokenAccepts,
   isSyntheticEmail,
+  keycloakCreatedUserId,
   keycloakPasswordCredential,
   personNames,
   realmOf,
@@ -307,20 +308,41 @@ export class OidcService {
       throw new OidcProvisionError(503, PROVISION_FAILED);
     }
     const location = response.headers.get('location') ?? '';
-    const sub = location.replace(/\/$/, '').split('/').pop() ?? '';
-    if (!sub) throw new OidcProvisionError(503, PROVISION_FAILED);
+    const sub = keycloakCreatedUserId(location, origin, realm);
+    if (!sub) {
+      await this.deleteSoleCreatedUser(cfg, user.email, token);
+      throw new OidcProvisionError(503, PROVISION_FAILED);
+    }
     try {
       await getDatabase()
         .insert(oidcIdentities)
         .values({ id: randomUUID(), userId: user.uid, issuer: cfg.issuer, sub });
     } catch (err) {
-      await this.fetchJson(
-        `${origin}/admin/realms/${encodeURIComponent(realm)}/users/${encodeURIComponent(sub)}`,
-        { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
-        10_000
-      ).catch(() => undefined);
+      await this.deleteKeycloakUserStrict(origin, realm, sub, token);
       throw err;
     }
+  }
+
+  private async deleteKeycloakUserStrict(origin: string, realm: string, id: string, token: string): Promise<void> {
+    const response = await this.fetchJson(
+      `${origin}/admin/realms/${encodeURIComponent(realm)}/users/${encodeURIComponent(id)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+      10_000,
+    );
+    if (!response.ok && response.status !== 404) throw new OidcProvisionError(503, PROVISION_FAILED);
+  }
+
+  private async deleteSoleCreatedUser(cfg: OidcConfig, email: string, token: string): Promise<void> {
+    let matches: Array<{ id: string }>;
+    try {
+      matches = await this.keycloakUsersByEmail(cfg, email);
+    } catch {
+      return;
+    }
+    const id = matches.length === 1 ? matches[0]?.id : undefined;
+    if (!id) return;
+    const { origin, realm } = realmOf(cfg.issuer);
+    await this.deleteKeycloakUserStrict(origin, realm, id, token);
   }
 
   private enabledConfig(): OidcConfig | null {
@@ -521,6 +543,42 @@ export class OidcService {
     return this.web(returnTo);
   }
 
+  /** Same email is the same local account. Do not create a second user. */
+  private async linkEmailAccount(
+    cfg: OidcConfig,
+    sub: string,
+    email: string,
+  ): Promise<{ user: User; jit: boolean } | { error: OidcErrorCode }> {
+    const owner = await this.userService.findUserByEmail(email);
+    if (!owner) return { error: 'OIDC_EMAIL_CONFLICT' };
+    const db = getDatabase();
+    const [mine] = await db
+      .select()
+      .from(oidcIdentities)
+      .where(and(eq(oidcIdentities.userId, owner.uid), eq(oidcIdentities.issuer, cfg.issuer)))
+      .limit(1);
+    if (mine && mine.sub !== sub) return { error: 'OIDC_IDENTITY_EXISTS' };
+    if (mine) return { user: owner, jit: false };
+    try {
+      await db.insert(oidcIdentities).values({
+        id: randomUUID(),
+        userId: owner.uid,
+        issuer: cfg.issuer,
+        sub,
+      });
+    } catch (err) {
+      if (!this.isDuplicate(err)) throw err;
+      const [raced] = await db
+        .select()
+        .from(oidcIdentities)
+        .where(and(eq(oidcIdentities.issuer, cfg.issuer), eq(oidcIdentities.sub, sub)))
+        .limit(1);
+      if (raced?.userId === owner.uid) return { user: owner, jit: false };
+      return { error: 'OIDC_IDENTITY_TAKEN' };
+    }
+    return { user: owner, jit: false };
+  }
+
   private async loginIdentity(
     cfg: OidcConfig,
     sub: string,
@@ -545,7 +603,9 @@ export class OidcService {
         : false;
     const decision = decideEmail(emailRaw, taken);
     if (decision.kind === 'invalid') return { error: 'OIDC_EMAIL_INVALID' };
-    if (decision.kind === 'conflict') return { error: 'OIDC_EMAIL_CONFLICT' };
+    if (decision.kind === 'conflict') {
+      return this.linkEmailAccount(cfg, sub, (emailRaw as string).trim().toLowerCase());
+    }
     const email = decision.kind === 'use' ? decision.email : syntheticEmail(cfg.issuer, sub);
     if (isSyntheticEmail(email) && (await this.userService.findUserByEmail(email))) {
       return { error: 'OIDC_EMAIL_CONFLICT' };

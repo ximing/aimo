@@ -7,7 +7,7 @@ import { clearSession, issueSession } from '../../auth/session.js';
 import { config } from '../../config/config.js';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { OidcProvisionError, OidcService } from '../../services/oidc.service.js';
-import { UserService } from '../../services/user.service.js';
+import { DuplicateEmailError, UserService } from '../../services/user.service.js';
 import { logger } from '../../utils/logger.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 
@@ -67,15 +67,23 @@ export class AuthV1Controller {
       const resolvedNickname = nickname && nickname !== email ? nickname : undefined;
 
       // Create new user
-      const user = await this.userService.createUser({
-        uid: '', // Will be generated in service
-        email,
-        password: hashedPassword,
-        salt,
-        nickname: resolvedNickname,
-        phone: userData.phone,
-        status: 1,
-      });
+      let user;
+      try {
+        user = await this.userService.createUser({
+          uid: '',
+          email,
+          password: hashedPassword,
+          salt,
+          nickname: resolvedNickname,
+          phone: userData.phone,
+          status: 1,
+        });
+      } catch (error) {
+        if (error instanceof DuplicateEmailError) {
+          return response.status(409).json(ResponseUtility.error(ErrorCode.USER_ALREADY_EXISTS));
+        }
+        throw error;
+      }
 
       try {
         await this.oidcService.provisionRegistration(user, hashedPassword);

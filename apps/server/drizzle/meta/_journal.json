@@ -134,6 +134,13 @@
       "when": 1795095357017,
       "tag": "0018_oidc_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "5",
+      "when": 1796002000000,
+      "tag": "0019_users_email_active_unique",
+      "breakpoints": true
     }
   ]
 }
