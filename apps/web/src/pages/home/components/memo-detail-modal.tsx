@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Dialog, Transition } from '@headlessui/react';
 import { Fragment } from 'react';
-import { X, Calendar, Clock } from 'lucide-react';
+import { X, Calendar, Clock, Quote } from 'lucide-react';
 import { view } from '@rabjs/react';
-import type { MemoWithAttachmentsDto, AttachmentDto } from '@aimo/dto';
+import type { MemoWithAttachmentsDto, MemoListItemDto, AttachmentDto } from '@aimo/dto';
 import * as memoApi from '../../../api/memo';
 import { AttachmentPreviewModal } from '../../../components/attachment-preview-modal';
 import { downloadFileFromUrl } from '../../../utils/download';
@@ -14,6 +14,8 @@ interface MemoDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   memoId: string | null;
+  /** 一键引用：把当前笔记挂到创建框，方便写一条新笔记引用它 */
+  onQuote?: (memo: MemoListItemDto) => void;
 }
 
 // Extract plain text without markdown syntax
@@ -32,7 +34,8 @@ const extractPlainText = (content: string): string => {
   return plainText;
 };
 
-export const MemoDetailModal = view(({ isOpen, onClose, memoId }: MemoDetailModalProps) => {
+export const MemoDetailModal = view((props: MemoDetailModalProps) => {
+  const { isOpen, onClose, memoId, onQuote } = props;
   const [memo, setMemo] = useState<MemoWithAttachmentsDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +73,25 @@ export const MemoDetailModal = view(({ isOpen, onClose, memoId }: MemoDetailModa
   const handleClosePreview = useCallback(() => {
     setIsPreviewOpen(false);
   }, []);
+
+  const handleQuote = () => {
+    if (!memo || !onQuote) return;
+    onQuote({
+      memoId: memo.memoId,
+      uid: memo.uid,
+      content: memo.content,
+      type: memo.type,
+      categoryId: memo.categoryId,
+      attachments: memo.attachments,
+      tags: memo.tags,
+      tagIds: memo.tagIds,
+      isPublic: memo.isPublic,
+      createdAt: memo.createdAt,
+      updatedAt: memo.updatedAt,
+      source: memo.source,
+    });
+    onClose();
+  };
 
   const handleAttachmentClick = (attachment: AttachmentDto) => {
     const isImage = attachment.type.startsWith('image/');
@@ -268,13 +290,23 @@ export const MemoDetailModal = view(({ isOpen, onClose, memoId }: MemoDetailModa
                 </div>
 
                 {/* Footer */}
-                <div className="px-4 sm:px-6 py-3 flex justify-end">
+                <div className="px-4 sm:px-6 py-3 flex items-center justify-end gap-2">
                   <button
                     onClick={onClose}
                     className="px-4 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 transition-colors cursor-pointer"
                   >
                     关闭
                   </button>
+                  {memo && onQuote && (
+                    <button
+                      onClick={handleQuote}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 active:bg-primary-800 rounded-lg transition-colors cursor-pointer"
+                      title="引用这条笔记，写一条新的"
+                    >
+                      <Quote className="w-4 h-4" />
+                      一键引用
+                    </button>
+                  )}
                 </div>
               </Dialog.Panel>
             </Transition.Child>

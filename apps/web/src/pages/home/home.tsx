@@ -252,6 +252,17 @@ export const HomePage = view(() => {
     }, 300);
   }, []);
 
+  // 侧栏弹窗（今日推荐、历史的今天）引用后，窄屏要收起覆盖层，输入框才看得见
+  const handleQuoteFromSidebar = useCallback(
+    (memo: MemoListItemDto) => {
+      if (getIsCompactLayout()) {
+        setIsCollapsed(true);
+      }
+      handleQuoteMemo(memo);
+    },
+    [handleQuoteMemo]
+  );
+
   const toggleButton = (
     <button
       onClick={toggleCollapsed}
@@ -320,12 +331,12 @@ export const HomePage = view(() => {
 
               {/* On This Day Banner - Below heatmap */}
               <div className="flex-shrink-0">
-                <OnThisDayBanner />
+                <OnThisDayBanner onQuote={handleQuoteFromSidebar} />
               </div>
 
               {/* Daily Recommendations - AI curated memos */}
               <div className="flex-shrink-0">
-                <DailyRecommendations />
+                <DailyRecommendations onQuote={handleQuoteFromSidebar} />
               </div>
 
               {/* Tag List - Shows all tags with usage counts */}

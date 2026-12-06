@@ -5,11 +5,15 @@ import { MemoDetailModal } from './memo-detail-modal';
 
 import type { MemoListItemDto } from '@aimo/dto';
 
+interface DailyRecommendationsProps {
+  onQuote?: (memo: MemoListItemDto) => void;
+}
+
 /**
  * DailyRecommendations Component
  * Displays AI-curated daily memo recommendations in the sidebar
  */
-export function DailyRecommendations() {
+export function DailyRecommendations({ onQuote }: DailyRecommendationsProps) {
   const [recommendations, setRecommendations] = useState<MemoListItemDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -235,6 +239,7 @@ export function DailyRecommendations() {
         isOpen={isDetailModalOpen}
         onClose={handleCloseDetailModal}
         memoId={selectedMemoId}
+        onQuote={onQuote}
       />
     </div>
   );

@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { view } from '@rabjs/react';
 import { Clock, ChevronRight } from 'lucide-react';
-import type { OnThisDayMemoDto } from '@aimo/dto';
+import type { MemoListItemDto, OnThisDayMemoDto } from '@aimo/dto';
 import * as memoApi from '../../../api/memo';
 import { MemoDetailModal } from './memo-detail-modal';
 
@@ -21,7 +21,11 @@ const extractPlainText = (content: string): string => {
   return plainText;
 };
 
-export const OnThisDayBanner = view(() => {
+interface OnThisDayBannerProps {
+  onQuote?: (memo: MemoListItemDto) => void;
+}
+
+export const OnThisDayBanner = view(({ onQuote }: OnThisDayBannerProps) => {
   const [memos, setMemos] = useState<OnThisDayMemoDto[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [selectedMemoId, setSelectedMemoId] = useState<string | null>(null);
@@ -206,6 +210,7 @@ export const OnThisDayBanner = view(() => {
         isOpen={isDetailModalOpen}
         onClose={handleCloseDetailModal}
         memoId={selectedMemoId}
+        onQuote={onQuote}
       />
     </div>
   );

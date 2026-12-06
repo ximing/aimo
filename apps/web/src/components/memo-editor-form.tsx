@@ -112,6 +112,7 @@ export const MemoEditorForm = view(
 
       useImperativeHandle(ref, () => ({
         addRelation: (memo: MemoListItemDto) => {
+          setIsEditorActive(true);
           setSelectedRelations((prev) => {
             if (prev.some((r) => r.memoId === memo.memoId)) return prev;
             return [...prev, memo];
