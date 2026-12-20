@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 const MAIN_LABEL: &str = "main";
+const OIDC_AUTH_ORIGIN: &str = "https://super-agent-auth.aimo.plus";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -248,10 +249,22 @@ fn shell_origin(app: &tauri::AppHandle) -> Result<tauri::Url, String> {
     }
 }
 
-fn is_app_navigation(target: &tauri::Url, origin: &tauri::Url) -> bool {
+fn is_same_origin(target: &tauri::Url, origin: &tauri::Url) -> bool {
     target.scheme() == origin.scheme()
         && target.host_str() == origin.host_str()
         && target.port_or_known_default() == origin.port_or_known_default()
+}
+
+fn is_app_navigation(target: &tauri::Url, origin: &tauri::Url) -> bool {
+    if is_same_origin(target, origin) {
+        return true;
+    }
+    if let Ok(auth_origin) = tauri::Url::parse(OIDC_AUTH_ORIGIN) {
+        if is_same_origin(target, &auth_origin) {
+            return true;
+        }
+    }
+    false
 }
 
 fn external_link_url(input: &str) -> Option<String> {
@@ -384,6 +397,23 @@ mod tests {
         assert!(is_app_navigation(&page, &dev));
         let wrong_port = tauri::Url::parse("http://localhost:3000/home").unwrap();
         assert!(!is_app_navigation(&wrong_port, &dev));
+        let oidc = tauri::Url::parse(
+            "https://super-agent-auth.aimo.plus/realms/aimo-plus-prod/protocol/openid-connect/auth?client_id=aimo",
+        )
+        .unwrap();
+        assert!(is_app_navigation(&oidc, &origin));
+        assert!(is_app_navigation(&oidc, &dev));
+        let oidc_http =
+            tauri::Url::parse("http://super-agent-auth.aimo.plus/realms/aimo-plus-prod").unwrap();
+        assert!(!is_app_navigation(&oidc_http, &origin));
+        let oidc_port =
+            tauri::Url::parse("https://super-agent-auth.aimo.plus:8443/realms/aimo-plus-prod")
+                .unwrap();
+        assert!(!is_app_navigation(&oidc_port, &origin));
+        let oidc_spoof =
+            tauri::Url::parse("https://evil-super-agent-auth.aimo.plus/realms/aimo-plus-prod")
+                .unwrap();
+        assert!(!is_app_navigation(&oidc_spoof, &origin));
     }
 
     #[cfg(target_os = "macos")]

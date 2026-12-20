@@ -32,10 +32,12 @@ export class OidcV1Controller {
   ) {
     try {
       const location = await this.oidcService.begin(request, response, 'login', returnTo);
-      return response.redirect(location);
+      response.redirect(location);
+      return response;
     } catch {
       logger.error('oidc start failed');
-      return response.redirect('/auth?oidc_error=OIDC_UNAVAILABLE');
+      response.redirect('/auth?oidc_error=OIDC_UNAVAILABLE');
+      return response;
     }
   }
 
@@ -43,10 +45,12 @@ export class OidcV1Controller {
   async bindStart(@Req() request: Request, @Res() response: Response) {
     try {
       const location = await this.oidcService.begin(request, response, 'bind', undefined);
-      return response.redirect(location);
+      response.redirect(location);
+      return response;
     } catch {
       logger.error('oidc bind start failed');
-      return response.redirect('/settings/account?oidc_error=OIDC_UNAVAILABLE');
+      response.redirect('/settings/account?oidc_error=OIDC_UNAVAILABLE');
+      return response;
     }
   }
 
@@ -54,10 +58,12 @@ export class OidcV1Controller {
   async callback(@Req() request: Request, @Res() response: Response) {
     try {
       const location = await this.oidcService.complete(request, response);
-      return response.redirect(location);
+      response.redirect(location);
+      return response;
     } catch {
       logger.error('oidc callback failed');
-      return response.redirect('/auth?oidc_error=OIDC_UNAVAILABLE');
+      response.redirect('/auth?oidc_error=OIDC_UNAVAILABLE');
+      return response;
     }
   }
 }

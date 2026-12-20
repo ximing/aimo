@@ -17,7 +17,7 @@ describe('Tauri desktop contract', () => {
   it('loads the hosted site in production and vite on 5173 in dev', () => {
     assert.equal(conf.identifier, 'com.aimo.app');
     assert.equal(conf.productName, 'AIMO');
-    assert.equal(conf.version, '0.9.10');
+    assert.equal(conf.version, '0.9.11');
     assert.equal(conf.build.devUrl, 'http://localhost:5173');
     assert.equal(conf.build.frontendDist, 'https://aimo.plus');
     assert.equal(conf.build.beforeBuildCommand, undefined);
@@ -84,6 +84,7 @@ describe('Tauri desktop contract', () => {
   it('opens off-site links outside the shell and keeps the page on the configured origin', () => {
     assert.match(lib, /on_navigation/);
     assert.match(lib, /is_app_navigation/);
+    assert.match(lib, /https:\/\/super-agent-auth\.aimo\.plus/);
     assert.match(lib, /external_link_url/);
     assert.match(lib, /fn shell_origin/);
     assert.match(lib, /dev_url/);

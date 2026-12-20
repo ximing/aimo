@@ -1,6 +1,6 @@
 [package]
 name = "aimo"
-version = "0.9.10"
+version = "0.9.11"
 description = "AIMO desktop"
 authors = ["AIMO"]
 edition = "2021"

@@ -5,6 +5,10 @@ import { logger } from '../utils/logger.js';
 
 export function errorHandler(error: Error, request: Request, res: Response, next: NextFunction) {
   logger.error(error);
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
   if (error instanceof HttpError) {
     res.status(error.httpCode).json({
       status: 'error',
