@@ -1,13 +1,32 @@
 import { NavLink } from 'react-router';
-import { User, Import, Download, Info, Bell, Bot, BrainCircuit, Tag, Key } from 'lucide-react';
+import {
+  User,
+  Import,
+  Download,
+  Info,
+  Bell,
+  Monitor,
+  Bot,
+  BrainCircuit,
+  Tag,
+  Key,
+} from 'lucide-react';
 
-export const SettingsMenu = () => {
+import type { DesktopCard } from '../use-desktop-card';
+
+export const SettingsMenu = ({ desktop }: { desktop: DesktopCard }) => {
   const menuItems: Array<{ id: string; label: string; icon: React.ReactNode; to: string }> = [
     {
       id: 'account',
       label: '账户设置',
       icon: <User className="w-5 h-5" />,
       to: '/settings/account',
+    },
+    {
+      id: 'desktop',
+      label: '桌面小组件',
+      icon: <Monitor className="w-5 h-5" />,
+      to: '/settings/desktop',
     },
     {
       id: 'push-rules',
@@ -60,7 +79,7 @@ export const SettingsMenu = () => {
   ];
 
   return (
-    <aside className="w-[240px] flex-shrink-0 px-4 py-6">
+    <aside className="w-[232px] flex-shrink-0 overflow-y-auto px-4 py-6">
       <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-50 mb-6 px-3">设置</h2>
       <nav className="space-y-1">
         {menuItems.map((item) => (
@@ -77,6 +96,13 @@ export const SettingsMenu = () => {
           >
             {item.icon}
             <span>{item.label}</span>
+            {item.id === 'desktop' && (
+              <span
+                className={`ml-auto rounded-full px-2 py-0.5 text-xs ${desktop.state === 'enabled' ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-300'}`}
+              >
+                {desktop.state === 'unavailable' ? 'Mac' : desktop.text}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>

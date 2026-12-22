@@ -3,7 +3,7 @@ import { BrainCircuit, Plus, Play, Trash2, Clock } from 'lucide-react';
 import { ReviewService } from '../review.service';
 import { formatRelativeTime } from './utils';
 
-const ReviewSidebarContent = () => {
+const ReviewSidebarContent = ({ onDelete }: { onDelete: (profileId: string) => void }) => {
   const service = useService(ReviewService);
 
   const scopeLabels: Record<string, string> = {
@@ -86,7 +86,7 @@ const ReviewSidebarContent = () => {
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      service.deleteProfile(profile.profileId);
+                      onDelete(profile.profileId);
                     }}
                     className="p-1.5 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/30 rounded"
                     title="删除"

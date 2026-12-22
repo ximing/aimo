@@ -1,3 +1,4 @@
+import { FilePicker, TextField } from '@/components/ui/controls';
 import { useState, useRef, useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { view, useService } from '@rabjs/react';
@@ -192,12 +193,10 @@ export const AccountSettings = view(() => {
               支持 JPG、PNG、GIF、WebP，最大 5MB
             </p>
           </div>
-          <input
-            ref={fileInputRef}
-            type="file"
+          <FilePicker
+                ref={fileInputRef}
             accept="image/*"
             onChange={handleAvatarChange}
-            className="hidden"
           />
         </div>
 
@@ -216,7 +215,7 @@ export const AccountSettings = view(() => {
             >
               昵称
             </label>
-            <input
+            <TextField
               type="text"
               id="nickname"
               value={nickname}
@@ -233,7 +232,7 @@ export const AccountSettings = view(() => {
             >
               邮箱
             </label>
-            <input
+            <TextField
               type="email"
               id="email"
               value={email}
@@ -291,7 +290,7 @@ export const AccountSettings = view(() => {
                 >
                   当前密码
                 </label>
-                <input
+                <TextField
                   type="password"
                   id="oldPassword"
                   value={oldPassword}
@@ -309,7 +308,7 @@ export const AccountSettings = view(() => {
                 >
                   新密码
                 </label>
-                <input
+                <TextField
                   type="password"
                   id="newPassword"
                   value={newPassword}
@@ -327,7 +326,7 @@ export const AccountSettings = view(() => {
                 >
                   确认新密码
                 </label>
-                <input
+                <TextField
                   type="password"
                   id="confirmPassword"
                   value={confirmPassword}

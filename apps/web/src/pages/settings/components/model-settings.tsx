@@ -1,3 +1,4 @@
+import { Select, Switch, TextField } from '@/components/ui/controls';
 import { view, useService } from '@rabjs/react';
 import { useEffect, useState } from 'react';
 import { UserModelService } from '../../../services/user-model.service';
@@ -422,12 +423,11 @@ const ModelFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 模型名称 *
               </label>
-              <input
+              <TextField
                 type="text"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 placeholder="例如：我的 GPT-4"
-                className="w-full px-4 py-2 border border-gray-300 dark:border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-dark-700 text-gray-900 dark:text-white"
               />
             </div>
 
@@ -436,23 +436,12 @@ const ModelFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 模型提供方 *
               </label>
-              <select
+              <Select<LLMProvider>
+                label="模型提供方"
                 value={formData.provider}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    provider: e.target.value as LLMProvider,
-                    apiBaseUrl: '',
-                  })
-                }
-                className="w-full px-4 py-2 border border-gray-300 dark:border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-dark-700 text-gray-900 dark:text-white"
-              >
-                {providerOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={providerOptions}
+                onChange={(provider) => setFormData({ ...formData, provider, apiBaseUrl: '' })}
+              />
             </div>
 
             {/* API Base URL */}
@@ -461,12 +450,11 @@ const ModelFormModal = view(
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                   API Base URL *
                 </label>
-                <input
+                <TextField
                   type="text"
                   value={formData.apiBaseUrl}
                   onChange={(e) => setFormData({ ...formData, apiBaseUrl: e.target.value })}
                   placeholder="https://your-api.com/v1"
-                  className="w-full px-4 py-2 border border-gray-300 dark:border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-dark-700 text-gray-900 dark:text-white"
                 />
               </div>
             )}
@@ -476,12 +464,11 @@ const ModelFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 API Key {isEditing ? '(留空保持不变)' : '*'}
               </label>
-              <input
+              <TextField
                 type="password"
                 value={formData.apiKey}
                 onChange={(e) => setFormData({ ...formData, apiKey: e.target.value })}
                 placeholder={isEditing ? '••••••••' : 'sk-xxx...'}
-                className="w-full px-4 py-2 border border-gray-300 dark:border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-dark-700 text-gray-900 dark:text-white"
               />
             </div>
 
@@ -490,12 +477,11 @@ const ModelFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 模型标识 *
               </label>
-              <input
+              <TextField
                 type="text"
                 value={formData.modelName}
                 onChange={(e) => setFormData({ ...formData, modelName: e.target.value })}
                 placeholder="例如：gpt-4, gpt-4o, deepseek-chat"
-                className="w-full px-4 py-2 border border-gray-300 dark:border-dark-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-dark-700 text-gray-900 dark:text-white"
               />
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                 填写实际的模型标识，如 gpt-4、gpt-4o、deepseek-chat 等
@@ -552,12 +538,11 @@ const ModelFormModal = view(
 
             {/* Set as Default */}
             <div className="flex items-center gap-3">
-              <input
-                type="checkbox"
+              <Switch
                 id="isDefault"
-                checked={formData.isDefault}
-                onChange={(e) => setFormData({ ...formData, isDefault: e.target.checked })}
-                className="w-4 h-4 text-primary-600 border-gray-300 rounded focus:ring-primary-500"
+                label="设为默认模型"
+                checked={!!formData.isDefault}
+                onChange={(isDefault) => setFormData({ ...formData, isDefault })}
               />
               <label htmlFor="isDefault" className="text-sm text-gray-700 dark:text-gray-300">
                 设为默认模型

@@ -1,3 +1,4 @@
+import { FilePicker, TextField, TextArea } from '@/components/ui/controls';
 import {
   Fragment,
   useState,
@@ -972,7 +973,7 @@ export const MemoEditorForm = view(
 
             {/* Textarea container with integrated submit button */}
             <div className="bg-white dark:bg-dark-800 rounded-lg p-3 flex flex-col gap-3 transition-colors">
-              <textarea
+              <TextArea
                 ref={textareaRef}
                 value={content}
                 onChange={handleContentChange}
@@ -1089,24 +1090,20 @@ export const MemoEditorForm = view(
                 </div>
               )}
               {/* 隐藏的文件输入 */}
-              <input
+              <FilePicker
                 ref={fileInputRef}
-                type="file"
                 multiple
                 accept="image/*,video/*,audio/mp4,audio/mpeg,.m4a,.doc,.docx,.xls,.xlsx,.txt,.md"
                 onChange={handleFileSelect}
-                className="hidden"
                 disabled={loading}
               />
 
               {/* OCR 专用文件输入 - 支持图片和 PDF */}
-              <input
+              <FilePicker
                 ref={ocrFileInputRef}
-                type="file"
                 multiple
                 accept="image/*,.pdf"
                 onChange={handleOCRFileSelect}
-                className="hidden"
                 disabled={loading}
               />
 
@@ -1148,7 +1145,7 @@ export const MemoEditorForm = view(
                     {isTagDropdownOpen && (
                       <div className="absolute left-0 top-full mt-1 w-56 bg-white dark:bg-dark-800 border border-gray-200 dark:border-dark-700 rounded-lg shadow-lg z-50">
                         <div className="p-2 border-b border-gray-100 dark:border-dark-700">
-                          <input
+                          <TextField
                             ref={tagInputRef}
                             type="text"
                             value={tagInputValue}

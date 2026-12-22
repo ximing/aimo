@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState, useRef, useMemo } from 'react';
 import { X, Tag } from 'lucide-react';
 import type { TagDto } from '@aimo/dto';
@@ -172,7 +173,7 @@ export const TagInput = ({
         ))}
 
         {/* Input field */}
-        <input
+        <TextField
           ref={inputRef}
           type="text"
           value={inputValue}

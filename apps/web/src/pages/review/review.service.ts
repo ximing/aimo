@@ -1,3 +1,4 @@
+import {toast} from '@/services/toast.service';
 import { Service } from '@rabjs/react';
 import type {
   ReviewSessionDto,
@@ -345,8 +346,6 @@ export class ReviewService extends Service {
   }
 
   async deleteProfile(profileId: string): Promise<void> {
-    if (!window.confirm('确定要删除这个回顾模式吗？')) return;
-
     try {
       const res = await reviewApi.deleteReviewProfile(profileId);
       if (res.code === 0) {
@@ -538,7 +537,7 @@ export class ReviewService extends Service {
       const res = await srApi.importExistingMemos();
       if (res.code === 0 && res.data) {
         const { imported, skipped } = res.data;
-        alert(`已导入 ${imported} 条笔记，跳过 ${skipped} 条`);
+        toast.success(`已导入 ${imported} 条笔记，跳过 ${skipped} 条`);
         await this.startSR();
       }
     } finally {

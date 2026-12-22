@@ -1,15 +1,23 @@
+import { TextField } from '@/components/ui/controls';
+import { DateField } from '@/components/ui/date-field';
+import { ConfirmDeleteModal } from '../home/components/confirm-delete-modal';
+import { toast } from '@/services/toast.service';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { view, useService } from '@rabjs/react';
-import { Search, X, SortAsc, SortDesc, Trash2, RotateCcw, Calendar } from 'lucide-react';
+import { Search, X, SortAsc, SortDesc, Trash2, RotateCcw } from 'lucide-react';
 import { Layout } from '../../components/layout';
 import { TrashService } from '../../services/trash.service';
 
 export const TrashPage = view(() => {
   const trashService = useService(TrashService);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState('');
 
   // Debounce timer ref
-  const debounceTimerRef = useMemo(() => ({ current: null as ReturnType<typeof setTimeout> | null }), []);
+  const debounceTimerRef = useMemo(
+    () => ({ current: null as ReturnType<typeof setTimeout> | null }),
+    []
+  );
 
   // Initialize: fetch trash memos on mount
   useEffect(() => {
@@ -49,7 +57,9 @@ export const TrashPage = view(() => {
   };
 
   const handleDateRangeChange = (field: 'startDate' | 'endDate', value: string) => {
-    const timestamp = value ? new Date(value).getTime() : undefined;
+    // The API compares inclusive Unix milliseconds against deletedAt.
+    const time = field === 'startDate' ? 'T00:00:00' : 'T23:59:59.999';
+    const timestamp = value ? new Date(value + time).getTime() : undefined;
     if (field === 'startDate') {
       trashService.setDateRange(timestamp, trashService.endDate);
     } else {
@@ -63,7 +73,12 @@ export const TrashPage = view(() => {
 
   // Check if any filters are active
   const hasFilters = useMemo(() => {
-    return searchInput !== '' || trashService.sortBy !== 'deletedAt_desc' || trashService.startDate !== undefined || trashService.endDate !== undefined;
+    return (
+      searchInput !== '' ||
+      trashService.sortBy !== 'deletedAt_desc' ||
+      trashService.startDate !== undefined ||
+      trashService.endDate !== undefined
+    );
   }, [searchInput, trashService.sortBy, trashService.startDate, trashService.endDate]);
 
   // Format deleted date
@@ -99,27 +114,36 @@ export const TrashPage = view(() => {
   };
 
   // Handle permanently delete memo
-  const handlePermanentDelete = async (memoId: string, e: React.MouseEvent) => {
+  const handlePermanentDelete = (memoId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm('此操作不可撤销，memo 将被永久删除。确认删除？')) {
-      const result = await trashService.permanentlyDelete(memoId);
-      if (result.success) {
-        console.log('Memo permanently deleted');
-      } else {
-        console.error('Failed to permanently delete memo:', result.message);
-      }
-    }
+    setPendingDelete(memoId);
   };
 
   // Format date for input
   const formatDateForInput = (timestamp?: number) => {
-    if (!timestamp) return '';
+    if (timestamp === undefined) return '';
     const date = new Date(timestamp);
-    return date.toISOString().split('T')[0];
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, '0'),
+      String(date.getDate()).padStart(2, '0'),
+    ].join('-');
   };
 
   return (
     <Layout>
+      <ConfirmDeleteModal
+        isOpen={pendingDelete !== null}
+        onClose={() => setPendingDelete(null)}
+        title="永久删除笔记"
+        message="笔记将被永久删除，此操作无法撤销。"
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          setPendingDelete(null);
+          const result = await trashService.permanentlyDelete(pendingDelete);
+          if (!result.success) toast.error('永久删除失败');
+        }}
+      />
       <div className="flex-1 overflow-hidden flex justify-center w-full">
         <div className="w-full max-w-4xl h-full flex flex-col">
           {/* Header - Fixed */}
@@ -156,11 +180,11 @@ export const TrashPage = view(() => {
             </div>
 
             {/* Filters Row */}
-            <div className="flex items-center gap-4 mb-4">
+            <div className="flex flex-wrap items-center gap-4 mb-4">
               {/* Search Bar */}
-              <div className="relative flex-1">
+              <div className="relative min-w-40 flex-1">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
+                <TextField
                   type="text"
                   placeholder="搜索回收站..."
                   value={searchInput}
@@ -179,19 +203,20 @@ export const TrashPage = view(() => {
 
               {/* Date Range */}
               <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-gray-400" />
-                <input
-                  type="date"
+                <DateField
+                  className="w-36"
+                  label="开始日期"
                   value={formatDateForInput(trashService.startDate)}
-                  onChange={(e) => handleDateRangeChange('startDate', e.target.value)}
-                  className="px-2 py-1.5 text-sm bg-gray-100 dark:bg-dark-700 border border-gray-200 dark:border-dark-600 rounded-lg text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  max={formatDateForInput(trashService.endDate)}
+                  onChange={(day) => handleDateRangeChange('startDate', day)}
                 />
-                <span className="text-gray-400">-</span>
-                <input
-                  type="date"
+                <span className="text-xs text-gray-400">至</span>
+                <DateField
+                  className="w-36"
+                  label="结束日期"
                   value={formatDateForInput(trashService.endDate)}
-                  onChange={(e) => handleDateRangeChange('endDate', e.target.value)}
-                  className="px-2 py-1.5 text-sm bg-gray-100 dark:bg-dark-700 border border-gray-200 dark:border-dark-600 rounded-lg text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  min={formatDateForInput(trashService.startDate)}
+                  onChange={(day) => handleDateRangeChange('endDate', day)}
                 />
               </div>
 
@@ -225,9 +250,7 @@ export const TrashPage = view(() => {
                   <Trash2 className="w-8 h-8 text-gray-400" />
                 </div>
                 <p className="text-gray-600 dark:text-gray-400 mb-1">回收站为空</p>
-                <p className="text-sm text-gray-400 dark:text-gray-500">
-                  删除的备忘录将在这里显示
-                </p>
+                <p className="text-sm text-gray-400 dark:text-gray-500">删除的备忘录将在这里显示</p>
               </div>
             ) : (
               <>
@@ -246,11 +269,7 @@ export const TrashPage = view(() => {
                             <span>删除于 {formatDeletedAt(memo.deletedAt || 0)}</span>
                             {memo.tags && memo.tags.length > 0 && (
                               <span className="flex items-center gap-1">
-                                <svg
-                                  className="w-3 h-3"
-                                  fill="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
+                                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
                                   <path d="M5.5 3A2.5 2.5 0 003 5.5v5.379a2.5 2.5 0 00.732 1.767l9.72 9.719a2.5 2.5 0 003.536 0l5.378-5.378a2.5 2.5 0 000-3.536l-9.72-9.72A2.5 2.5 0 008.879 3H5.5z" />
                                 </svg>
                                 {memo.tags.length}

@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 /**
  * Gallery Search Bar Component
  * Provides search functionality for attachments by filename
@@ -18,7 +19,7 @@ export const GallerySearchBar = view(() => {
     <div className="relative flex-1">
       <div className="relative">
         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-        <input
+        <TextField
           type="text"
           placeholder="搜索文件..."
           value={attachmentService.searchQuery}

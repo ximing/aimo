@@ -78,7 +78,7 @@ static NSColor *green(void) {
 }
 @end
 
-@interface AIMOCard : NSObject <NSWindowDelegate, NSTextViewDelegate>
+@interface AIMOCard : NSObject <NSWindowDelegate, NSTextViewDelegate, WKScriptMessageHandlerWithReply>
 @property (nonatomic) AIMOOpen open;
 @property (nonatomic, strong) NSURL *origin;
 @property (nonatomic, strong) AIMOCardPanel *panel;
@@ -214,7 +214,52 @@ static char MainViewObservation;
         name:NSWorkspaceDidWakeNotification object:nil];
     [_model start];
     [_panel orderFrontRegardless];
+    [self notifySettings];
 }
+
+// Keep the hosted page's capability limited to this switch. No Tauri IPC or session
+// data is exposed to JavaScript, including during an OIDC round trip.
+static NSString *const CardHandler = @"aimoDesktopCard";
+
+- (BOOL)matchesScheme:(NSString *)scheme host:(NSString *)host port:(NSInteger)port {
+    NSInteger standard = [scheme isEqual:@"https"] ? 443 : 80;
+    return [scheme isEqual:_origin.scheme] && [host.lowercaseString isEqual:_origin.host.lowercaseString] &&
+           (port ?: standard) == (_origin.port.integerValue ?: standard);
+}
+
+- (void)notifySettings {
+    NSURL *url = _mainView.URL;
+    if (![self matchesScheme:url.scheme host:url.host port:url.port.integerValue]) return;
+    [_mainView evaluateJavaScript:@"window.dispatchEvent(new Event('aimo:desktop-card-changed'))"
+                completionHandler:nil];
+}
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    WKSecurityOrigin *sender = message.frameInfo.securityOrigin;
+    NSURL *url = _mainView.URL;
+    if (!message.frameInfo.isMainFrame || !_mainView || message.webView != _mainView ||
+        ![self matchesScheme:sender.protocol host:sender.host port:sender.port] ||
+        ![self matchesScheme:url.scheme host:url.host port:url.port.integerValue]) {
+        reply(nil, @"Unsupported page");
+        return;
+    }
+    if ([message.body isEqual:@"status"]) {
+        reply(_panel ? @YES : @NO, nil);
+        return;
+    }
+    BOOL enabled = [message.body isEqual:@"enable"];
+    if (![url.path isEqual:@"/settings/desktop"] || (!enabled && ![message.body isEqual:@"disable"])) {
+        reply(nil, @"Unsupported action");
+        return;
+    }
+    if (enabled && !_panel) [self show];
+    if (!enabled && _panel) [self hide:nil];
+    // hide: can refuse while a note is saving or if its draft could not be written.
+    reply(_panel ? @YES : @NO, nil);
+}
+
 
 // HttpOnly changes do not always trigger a WKHTTPCookieStoreObserver notification.
 // Login and logout also navigate the main view, including SPA history changes.
@@ -222,7 +267,12 @@ static char MainViewObservation;
     if (_mainView == view) return;
     [_mainView removeObserver:self forKeyPath:@"URL" context:&MainViewObservation];
     [_mainView removeObserver:self forKeyPath:@"loading" context:&MainViewObservation];
+    [_mainView.configuration.userContentController removeScriptMessageHandlerForName:CardHandler
+                                                                      contentWorld:WKContentWorld.pageWorld];
     _mainView = view;
+    [view.configuration.userContentController addScriptMessageHandlerWithReply:self
+                                                                  contentWorld:WKContentWorld.pageWorld
+                                                                          name:CardHandler];
     [view addObserver:self forKeyPath:@"URL" options:0 context:&MainViewObservation];
     [view addObserver:self forKeyPath:@"loading" options:0 context:&MainViewObservation];
 }
@@ -253,6 +303,7 @@ static char MainViewObservation;
     _panel = nil;
     _selectedID = _account = nil;
     _composeAfterLogin = NO;
+    [self notifySettings];
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender { [self hide:nil]; return NO; }

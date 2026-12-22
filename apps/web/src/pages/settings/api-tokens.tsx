@@ -1,3 +1,4 @@
+import { Select, TextField } from '@/components/ui/controls';
 import { useState, useEffect } from 'react';
 import { view } from '@rabjs/react';
 import { Key, Plus, Trash2, X, Copy, Check } from 'lucide-react';
@@ -257,7 +258,7 @@ export const ApiTokensPage = view(() => {
               >
                 名称
               </label>
-              <input
+              <TextField
                 type="text"
                 id="tokenName"
                 value={form.name}
@@ -274,18 +275,13 @@ export const ApiTokensPage = view(() => {
               >
                 有效期
               </label>
-              <select
+              <Select
                 id="tokenExpiry"
+                label="有效期"
                 value={form.expiresAt}
-                onChange={(e) => setForm({ ...form, expiresAt: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-gray-200 dark:border-dark-700 rounded-lg bg-white dark:bg-dark-900 text-gray-900 dark:text-gray-50 focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none transition-colors"
-              >
-                {EXPIRY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={EXPIRY_OPTIONS}
+                onChange={(expiresAt) => setForm({ ...form, expiresAt })}
+              />
             </div>
           </div>
 

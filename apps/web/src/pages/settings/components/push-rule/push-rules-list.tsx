@@ -1,3 +1,4 @@
+import { ConfirmDeleteModal } from '@/pages/home/components/confirm-delete-modal';
 import { useEffect, useState } from 'react';
 import { useService, view } from '@rabjs/react';
 import { Bell, Plus, Pencil, Trash2, Send } from 'lucide-react';
@@ -19,14 +20,7 @@ export const PushRulesList = view(({ onAddRule, onEditRule }: PushRulesListProps
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleDelete = async (ruleId: string) => {
-    if (!confirm('确定要删除这条推送规则吗？')) {
-      return;
-    }
-
-    await pushRuleService.deleteRule(ruleId);
-  };
-
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const handleTest = async (ruleId: string) => {
     setTestingRuleId(ruleId);
     try {
@@ -55,6 +49,18 @@ export const PushRulesList = view(({ onAddRule, onEditRule }: PushRulesListProps
 
   return (
     <div>
+      <ConfirmDeleteModal
+        isOpen={pendingDelete !== null}
+        title="删除推送规则"
+        message="确定要删除这条推送规则吗？"
+        onClose={() => setPendingDelete(null)}
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          setPendingDelete(null);
+          const result = await pushRuleService.deleteRule(pendingDelete);
+          if (!result.success) toast.error('删除推送规则失败');
+        }}
+      />
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-50">推送规则</h2>
         <button
@@ -124,7 +130,7 @@ export const PushRulesList = view(({ onAddRule, onEditRule }: PushRulesListProps
                     <Pencil className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => handleDelete(rule.id)}
+                    onClick={() => setPendingDelete(rule.id)}
                     className="p-2 text-gray-500 hover:text-red-600 dark:text-gray-400 dark:hover:text-red-400 hover:bg-gray-100 dark:hover:bg-dark-700 rounded-lg transition-colors"
                     title="删除"
                   >

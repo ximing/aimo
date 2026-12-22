@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useCallback, useState, useRef, useEffect } from 'react';
 import { view, useService } from '@rabjs/react';
 import { X, ArrowLeft, Tags, Loader2, Check, Plus, Sparkles, Pencil } from 'lucide-react';
@@ -315,7 +316,7 @@ export const TagGeneratorModal = view(
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-sm
                                 bg-purple-100 dark:bg-purple-950/50 border border-purple-300 dark:border-purple-700"
                             >
-                              <input
+                              <TextField
                                 ref={editInputRef}
                                 type="text"
                                 value={editValue}
@@ -385,7 +386,7 @@ export const TagGeneratorModal = view(
                       添加自定义标签
                     </h4>
                     <div className="flex gap-2">
-                      <input
+                      <TextField
                         ref={inputRef}
                         type="text"
                         value={customTagInput}

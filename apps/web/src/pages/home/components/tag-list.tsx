@@ -1,3 +1,4 @@
+import {toast} from '@/services/toast.service';
 import { useEffect, useState } from 'react';
 import { view, useService } from '@rabjs/react';
 import { Tag, X } from 'lucide-react';
@@ -65,8 +66,7 @@ export const TagList = view(() => {
       setDeleteModalOpen(false);
       setSelectedTag(null);
     } else {
-      // Show error (could be improved with a toast notification)
-      alert(result.message || '删除标签失败');
+      toast.error(result.message || '删除标签失败');
     }
   };
 

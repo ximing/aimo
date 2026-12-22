@@ -2,6 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer components {
+  .aimo-control {
+    @apply rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-100;
+  }
+  .aimo-popover {
+    @apply z-[160] rounded-xl border border-gray-200 bg-white text-gray-800 shadow-lg dark:border-dark-600 dark:bg-dark-800 dark:text-gray-100;
+  }
+  .aimo-icon-button {
+    @apply inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-primary-600 focus-visible:ring-2 focus-visible:ring-primary-500 disabled:pointer-events-none disabled:opacity-40 dark:text-gray-300 dark:hover:bg-dark-700;
+  }
+}
+
 :root {
   font-family:
     Menlo,
@@ -96,4 +108,16 @@ html.dark {
     background-color 0.3s ease,
     border-color 0.3s ease,
     color 0.3s ease;
+}
+
+@layer components {
+  .aimo-slider {
+    @apply my-2 block h-1.5 w-full cursor-pointer appearance-none rounded-full bg-gray-200 text-primary-600 focus-visible:outline-primary-600 dark:bg-dark-600 dark:text-primary-400;
+  }
+  .aimo-slider::-webkit-slider-thumb {
+    @apply h-4 w-4 appearance-none rounded-full border-2 border-current bg-white shadow-sm;
+  }
+  .aimo-slider::-moz-range-thumb {
+    @apply h-3 w-3 rounded-full border-2 border-current bg-white shadow-sm;
+  }
 }

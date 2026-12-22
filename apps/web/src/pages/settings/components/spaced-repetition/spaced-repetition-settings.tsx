@@ -1,3 +1,4 @@
+import { NumberField, Select, Switch } from '@/components/ui/controls';
 import { useEffect, useRef, useState } from 'react';
 import { bindServices, useService } from '@rabjs/react';
 import {
@@ -130,9 +131,7 @@ export const SpacedRepetitionSettings = bindServices(() => {
     }
   };
 
-  const handleDailyLimitChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = parseInt(e.target.value, 10);
-    const value = isNaN(raw) ? 1 : Math.min(20, Math.max(1, raw));
+  const handleDailyLimitChange = (value: number) => {
     // Optimistically update local state
     srService.settings = { ...settings, srDailyLimit: value };
 
@@ -249,21 +248,12 @@ export const SpacedRepetitionSettings = bindServices(() => {
               每日 08:00 推送待复习笔记
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleToggle}
+          <Switch
+            label="启用间隔重复"
+            checked={settings.srEnabled}
             disabled={savingSettings}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-60 ${
-              settings.srEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
-            }`}
-            aria-pressed={settings.srEnabled}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                settings.srEnabled ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
+            onChange={handleToggle}
+          />
         </div>
 
         {/* Daily Limit Input */}
@@ -277,15 +267,14 @@ export const SpacedRepetitionSettings = bindServices(() => {
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
             每天最多推送的待复习笔记数量（1–20）
           </p>
-          <input
-            type="number"
+          <NumberField
             id="srDailyLimit"
+            label="每日最大推送数量"
             min={1}
             max={20}
             value={settings.srDailyLimit}
             onChange={handleDailyLimitChange}
             disabled={!settings.srEnabled || savingSettings}
-            className="w-32 px-3 py-2 border border-gray-200 dark:border-dark-700 rounded-lg bg-white dark:bg-dark-900 text-gray-900 dark:text-gray-50 focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
           />
         </div>
 
@@ -354,22 +343,26 @@ export const SpacedRepetitionSettings = bindServices(() => {
         <form onSubmit={handleAddRule} className="space-y-3">
           <p className="text-sm font-medium text-gray-700 dark:text-gray-300">添加规则</p>
           <div className="flex items-center gap-2 flex-wrap">
-            <select
+            <Select<'include' | 'exclude'>
+              label="规则条件"
+              className="w-24"
               value={newRuleMode}
-              onChange={(e) => setNewRuleMode(e.target.value as 'include' | 'exclude')}
-              className="px-3 py-2 border border-gray-200 dark:border-dark-700 rounded-lg bg-white dark:bg-dark-900 text-gray-900 dark:text-gray-50 text-sm focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none"
-            >
-              <option value="include">包含</option>
-              <option value="exclude">排除</option>
-            </select>
-            <select
+              onChange={setNewRuleMode}
+              options={[
+                { value: 'include', label: '包含' },
+                { value: 'exclude', label: '排除' },
+              ]}
+            />
+            <Select<'tag' | 'category'>
+              label="筛选类型"
+              className="w-24"
               value={newRuleFilterType}
-              onChange={(e) => handleFilterTypeChange(e.target.value as 'category' | 'tag')}
-              className="px-3 py-2 border border-gray-200 dark:border-dark-700 rounded-lg bg-white dark:bg-dark-900 text-gray-900 dark:text-gray-50 text-sm focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none"
-            >
-              <option value="tag">标签</option>
-              <option value="category">分类</option>
-            </select>
+              onChange={handleFilterTypeChange}
+              options={[
+                { value: 'tag', label: '标签' },
+                { value: 'category', label: '分类' },
+              ]}
+            />
 
             {/* Multi-select dropdown */}
             <div ref={dropdownRef} className="relative flex-1 min-w-[200px]">

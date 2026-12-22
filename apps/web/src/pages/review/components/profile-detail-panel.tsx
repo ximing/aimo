@@ -1,9 +1,21 @@
+import { NumberField, Select, Slider, TextField } from '@/components/ui/controls';
+import { DateField } from '@/components/ui/date-field';
 import { useState, useEffect } from 'react';
 import { observer, useService } from '@rabjs/react';
 import type { ProfileFilterRule } from '@aimo/dto';
 import { ReviewService } from '../review.service';
 import { UserModelService } from '../../../services/user-model.service';
-import { Loader2, Plus, Trash2, X, Tag, FolderOpen, CalendarDays, Calendar, Bot } from 'lucide-react';
+import {
+  Loader2,
+  Plus,
+  Trash2,
+  X,
+  Tag,
+  FolderOpen,
+  CalendarDays,
+  Calendar,
+  Bot,
+} from 'lucide-react';
 
 type RuleType = ProfileFilterRule['type'];
 type RuleOperator = ProfileFilterRule['operator'];
@@ -22,7 +34,7 @@ const RULE_TYPE_ICONS: Record<RuleType, React.ReactNode> = {
   date_range: <Calendar className="w-3.5 h-3.5" />,
 };
 
-const ProfileDetailPanelContent = () => {
+const ProfileDetailPanelContent = ({ onDelete }: { onDelete: (profileId: string) => void }) => {
   const service = useService(ReviewService);
   const modelService = useService(UserModelService);
 
@@ -110,7 +122,7 @@ const ProfileDetailPanelContent = () => {
         </h2>
         {!isNew && (
           <button
-            onClick={() => service.deleteProfile(service.detailMode)}
+            onClick={() => onDelete(service.detailMode)}
             className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
             title="删除模式"
           >
@@ -124,7 +136,7 @@ const ProfileDetailPanelContent = () => {
         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
           模式名称
         </label>
-        <input
+        <TextField
           type="text"
           value={service.detailName}
           onChange={(e) => service.updateDetailName(e.target.value)}
@@ -177,87 +189,77 @@ const ProfileDetailPanelContent = () => {
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400">添加规则</p>
 
           <div className="flex gap-2">
-            <select
+            <Select<RuleType>
+              label="规则类型"
               value={addingType}
-              onChange={(e) => {
-                setAddingType(e.target.value as RuleType);
+              onChange={(type) => {
+                setAddingType(type);
                 setAddingValue('');
               }}
-              className="flex-1 bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
-            >
-              {(Object.keys(RULE_TYPE_LABELS) as RuleType[]).map((t) => (
-                <option key={t} value={t}>
-                  {RULE_TYPE_LABELS[t]}
-                </option>
-              ))}
-            </select>
+              className="flex-1"
+              options={(Object.keys(RULE_TYPE_LABELS) as RuleType[]).map((value) => ({
+                value,
+                label: RULE_TYPE_LABELS[value],
+              }))}
+            />
             {(addingType === 'category' || addingType === 'tag') && (
-              <select
+              <Select<RuleOperator>
+                label="规则条件"
                 value={addingOperator}
-                onChange={(e) => setAddingOperator(e.target.value as RuleOperator)}
-                className="w-20 bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
-              >
-                <option value="include">包含</option>
-                <option value="exclude">排除</option>
-              </select>
+                onChange={setAddingOperator}
+                className="w-24"
+                options={[
+                  { value: 'include', label: '包含' },
+                  { value: 'exclude', label: '排除' },
+                ]}
+              />
             )}
           </div>
 
           {addingType === 'category' && (
-            <select
+            <Select
+              label="分类"
               value={addingValue}
-              onChange={(e) => setAddingValue(e.target.value)}
-              className="w-full bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
-            >
-              <option value="">选择分类...</option>
-              {service.categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={setAddingValue}
+              placeholder="选择分类"
+              options={service.categories.map((c) => ({ value: c.id, label: c.name }))}
+            />
           )}
           {addingType === 'tag' && (
-            <select
+            <Select
+              label="标签"
               value={addingValue}
-              onChange={(e) => setAddingValue(e.target.value)}
-              className="w-full bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
-            >
-              <option value="">选择标签...</option>
-              {service.tags.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              onChange={setAddingValue}
+              placeholder="选择标签"
+              options={service.tags.map((t) => ({ value: t.id, label: t.name }))}
+            />
           )}
           {addingType === 'recent_days' && (
             <div className="flex items-center gap-2">
-              <input
-                type="number"
+              <NumberField
+                label="最近天数"
                 min={1}
                 max={365}
-                value={addingRecentDays}
-                onChange={(e) => setAddingRecentDays(e.target.value)}
-                className="w-24 bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                value={Number(addingRecentDays)}
+                onChange={(n) => setAddingRecentDays(String(n))}
               />
               <span className="text-sm text-gray-500 dark:text-gray-400">天内创建的笔记</span>
             </div>
           )}
           {addingType === 'date_range' && (
             <div className="flex items-center gap-2">
-              <input
-                type="date"
+              <DateField
+                label="开始日期"
                 value={addingDateStart}
-                onChange={(e) => setAddingDateStart(e.target.value)}
-                className="flex-1 bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                max={addingDateEnd}
+                onChange={setAddingDateStart}
               />
               <span className="text-xs text-gray-400">至</span>
-              <input
-                type="date"
+              <DateField
+                label="结束日期"
                 value={addingDateEnd}
-                onChange={(e) => setAddingDateEnd(e.target.value)}
-                className="flex-1 bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-2 py-1.5 text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                min={addingDateStart}
+                onChange={setAddingDateEnd}
               />
             </div>
           )}
@@ -285,13 +287,12 @@ const ProfileDetailPanelContent = () => {
             {service.detailQuestionCount}
           </span>
         </label>
-        <input
-          type="range"
+        <Slider
+          label="题目数量"
           min={5}
           max={20}
           value={service.detailQuestionCount}
-          onChange={(e) => service.updateDetailQuestionCount(parseInt(e.target.value, 10))}
-          className="w-full accent-primary-600"
+          onChange={(n) => service.updateDetailQuestionCount(n)}
         />
         <div className="flex justify-between text-xs text-gray-400 mt-1">
           <span>5</span>
@@ -307,22 +308,17 @@ const ProfileDetailPanelContent = () => {
             AI 模型
           </span>
         </label>
-        <select
+        <Select
+          label="AI 模型"
           value={service.detailUserModelId ?? ''}
-          onChange={(e) => service.updateDetailUserModelId(e.target.value || null)}
-          className="w-full bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-3 py-2 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-        >
-          <option value="">系统默认</option>
-          {modelService.models.map((model) => (
-            <option key={model.id} value={model.id}>
-              {model.name}
-            </option>
-          ))}
-        </select>
+          onChange={(value) => service.updateDetailUserModelId(value || null)}
+          options={[
+            { value: '', label: '系统默认' },
+            ...modelService.models.map((model) => ({ value: model.id, label: model.name })),
+          ]}
+        />
         {modelService.models.length === 0 && (
-          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-            请在设置中添加自定义模型
-          </p>
+          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">请在设置中添加自定义模型</p>
         )}
       </div>
 

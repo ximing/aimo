@@ -1,3 +1,4 @@
+import { TextArea } from '@/components/ui/controls';
 import { observer, useService } from '@rabjs/react';
 import { ChevronLeft, ChevronRight, CheckCircle, Circle, XCircle, Loader2 } from 'lucide-react';
 import { ReviewService } from '../review.service';
@@ -105,7 +106,7 @@ const AIQuizContent = () => {
 
         {!service.feedback ? (
           <>
-            <textarea
+            <TextArea
               className="w-full bg-white dark:bg-dark-700 border border-gray-300 dark:border-dark-600 rounded-lg px-4 py-2 h-32 mb-4 text-gray-900 dark:text-gray-100 placeholder-gray-400 resize-none"
               placeholder="输入你的回答..."
               value={service.answer}

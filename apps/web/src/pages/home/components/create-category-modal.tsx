@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState, useCallback } from 'react';
 import { Dialog, Transition } from '@headlessui/react';
 import { Fragment } from 'react';
@@ -136,7 +137,7 @@ export const CreateCategoryModal = ({
                     >
                       类别名称
                     </label>
-                    <input
+                    <TextField
                       type="text"
                       id="category-name"
                       value={name}

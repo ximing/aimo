@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState } from 'react';
 import { view, useService } from '@rabjs/react';
 import { useNavigate } from 'react-router';
@@ -86,7 +87,7 @@ export const RegisterForm = view(() => {
         >
           Email <span className="text-red-500">*</span>
         </label>
-        <input
+        <TextField
           id="register-email"
           type="email"
           value={email}
@@ -104,7 +105,7 @@ export const RegisterForm = view(() => {
         >
           Nickname <span className="text-gray-400 dark:text-dark-500 text-xs">(optional)</span>
         </label>
-        <input
+        <TextField
           id="nickname"
           type="text"
           value={nickname}
@@ -122,7 +123,7 @@ export const RegisterForm = view(() => {
         >
           Password <span className="text-red-500">*</span>
         </label>
-        <input
+        <TextField
           id="register-password"
           type="password"
           value={password}
@@ -140,7 +141,7 @@ export const RegisterForm = view(() => {
         >
           Confirm Password <span className="text-red-500">*</span>
         </label>
-        <input
+        <TextField
           id="confirm-password"
           type="password"
           value={confirmPassword}

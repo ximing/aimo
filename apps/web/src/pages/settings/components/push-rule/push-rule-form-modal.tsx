@@ -1,3 +1,5 @@
+import { NumberField, Select, Switch, TextField } from '@/components/ui/controls';
+import { RadioGroup, Radio } from '@headlessui/react';
 import { useState, useEffect } from 'react';
 import { useService, view } from '@rabjs/react';
 import { X } from 'lucide-react';
@@ -197,12 +199,11 @@ export const PushRuleFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 规则名称
               </label>
-              <input
+              <TextField
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如：早上推送"
-                className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
 
@@ -210,63 +211,66 @@ export const PushRuleFormModal = view(
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 推送时间
               </label>
-              <select
+              <Select
+                label="推送时间"
                 value={pushTime}
-                onChange={(e) => setPushTime(Number(e.target.value))}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-              >
-                {Array.from({ length: 24 }, (_, i) => (
-                  <option key={i} value={i}>
-                    {i.toString().padStart(2, '0')}:00
-                  </option>
-                ))}
-              </select>
+                onChange={setPushTime}
+                options={Array.from({ length: 24 }, (_, value) => ({
+                  value,
+                  label: String(value).padStart(2, '0') + ':00',
+                }))}
+              />
             </div>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 内容类型
               </label>
-              <div className="space-y-2">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="contentType"
-                    value="daily_pick"
-                    checked={contentType === 'daily_pick'}
-                    onChange={() => setContentType('daily_pick')}
-                    className="text-primary-600 focus:ring-primary-500"
-                  />
-                  <span className="text-sm text-gray-700 dark:text-gray-300">每日推荐</span>
-                  <span className="text-xs text-gray-500">(随机推荐三条memo)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="contentType"
-                    value="daily_memos"
-                    checked={contentType === 'daily_memos'}
-                    onChange={() => setContentType('daily_memos')}
-                    className="text-primary-600 focus:ring-primary-500"
-                  />
-                  <span className="text-sm text-gray-700 dark:text-gray-300">今日memo</span>
-                  <span className="text-xs text-gray-500">(回顾今日memo)</span>
-                </label>
-              </div>
+              <RadioGroup
+                aria-label="内容类型"
+                value={contentType}
+                onChange={setContentType}
+                className="grid grid-cols-2 gap-2"
+              >
+                {(
+                  [
+                    { value: 'daily_pick', title: '每日推荐', description: '随机推荐三条笔记' },
+                    { value: 'daily_memos', title: '今日笔记', description: '回顾今天的笔记' },
+                  ] as const
+                ).map((option) => (
+                  <Radio
+                    key={option.value}
+                    value={option.value}
+                    className="group flex cursor-pointer items-start gap-2 rounded-lg border border-gray-200 p-3 data-[checked]:border-primary-500 data-[checked]:bg-primary-50 focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-dark-600 dark:data-[checked]:bg-primary-900/20"
+                  >
+                    <span
+                      aria-hidden
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded-full border border-gray-300 group-data-[checked]:border-[5px] group-data-[checked]:border-primary-600"
+                    />
+                    <span className="min-w-0 text-sm text-gray-800 dark:text-gray-100">
+                      {option.title}
+                      <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                        {option.description}
+                      </span>
+                    </span>
+                  </Radio>
+                ))}
+              </RadioGroup>
             </div>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 推送渠道
               </label>
-              <select
+              <Select<PushChannelType>
+                label="推送渠道"
                 value={channelType}
-                onChange={(e) => setChannelType(e.target.value as PushChannelType)}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-              >
-                <option value="meow">MeoW</option>
-                <option value="feishu">飞书群</option>
-              </select>
+                onChange={setChannelType}
+                options={[
+                  { value: 'meow', label: 'MeoW' },
+                  { value: 'feishu', label: '飞书群' },
+                ]}
+              />
             </div>
 
             {channelType === 'meow' && (
@@ -275,12 +279,11 @@ export const PushRuleFormModal = view(
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     推送昵称
                   </label>
-                  <input
+                  <TextField
                     type="text"
                     value={nickname}
                     onChange={(e) => setNickname(e.target.value)}
                     placeholder="你的昵称"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                 </div>
 
@@ -288,14 +291,15 @@ export const PushRuleFormModal = view(
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     消息类型
                   </label>
-                  <select
+                  <Select<'text' | 'html'>
+                    label="消息类型"
                     value={msgType}
-                    onChange={(e) => setMsgType(e.target.value as 'text' | 'html')}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  >
-                    <option value="html">HTML</option>
-                    <option value="text">纯文本</option>
-                  </select>
+                    onChange={setMsgType}
+                    options={[
+                      { value: 'html', label: 'HTML' },
+                      { value: 'text', label: '纯文本' },
+                    ]}
+                  />
                 </div>
 
                 {msgType === 'html' && (
@@ -303,13 +307,12 @@ export const PushRuleFormModal = view(
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                       HTML 高度
                     </label>
-                    <input
-                      type="number"
+                    <NumberField
+                      label="HTML 高度"
                       value={htmlHeight}
-                      onChange={(e) => setHtmlHeight(Number(e.target.value))}
+                      onChange={setHtmlHeight}
                       min={100}
                       max={1000}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
                     />
                   </div>
                 )}
@@ -322,12 +325,11 @@ export const PushRuleFormModal = view(
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Webhook 地址 <span className="text-red-500">*</span>
                   </label>
-                  <input
+                  <TextField
                     type="text"
                     value={webhookUrl}
                     onChange={(e) => setWebhookUrl(e.target.value)}
                     placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxx"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                 </div>
 
@@ -335,12 +337,11 @@ export const PushRuleFormModal = view(
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     签名密钥 <span className="text-xs text-gray-500">(可选)</span>
                   </label>
-                  <input
+                  <TextField
                     type="text"
                     value={secret}
                     onChange={(e) => setSecret(e.target.value)}
                     placeholder="飞书机器人签名密钥"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-dark-600 rounded-lg bg-white dark:bg-dark-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                   <p className="mt-1 text-xs text-gray-500">
                     如在飞书机器人设置了签名校验，请填写密钥
@@ -351,15 +352,20 @@ export const PushRuleFormModal = view(
 
             {editRule && (
               <div>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
+                <div className="flex items-center gap-2">
+                  <Switch
+                    label="启用此规则"
+                    id="pushRuleEnabled"
                     checked={enabled}
-                    onChange={(e) => setEnabled(e.target.checked)}
-                    className="w-4 h-4 text-primary-600 rounded focus:ring-primary-500"
+                    onChange={setEnabled}
                   />
-                  <span className="text-sm text-gray-700 dark:text-gray-300">启用此规则</span>
-                </label>
+                  <label
+                    className="text-sm text-gray-700 dark:text-gray-300"
+                    htmlFor="pushRuleEnabled"
+                  >
+                    启用此规则
+                  </label>
+                </div>
               </div>
             )}
 

@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { view, useService } from '@rabjs/react';
@@ -60,7 +61,7 @@ export const LoginForm = view(({ oidcEnabled = false }: { oidcEnabled?: boolean 
         >
           Email
         </label>
-        <input
+        <TextField
           id="email"
           type="email"
           value={email}
@@ -78,7 +79,7 @@ export const LoginForm = view(({ oidcEnabled = false }: { oidcEnabled?: boolean 
         >
           Password
         </label>
-        <input
+        <TextField
           id="password"
           type="password"
           value={password}

@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { ConfirmDeleteModal } from '../home/components/confirm-delete-modal';
+import { useEffect, useState } from 'react';
 import { useService, bindServices } from '@rabjs/react';
 import { Layout } from '../../components/layout';
 import { ReviewService } from './review.service';
@@ -17,6 +18,7 @@ import {
 
 export const ReviewPage = bindServices(() => {
   const service = useService(ReviewService);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   // Initialize service on mount
   useEffect(() => {
@@ -25,6 +27,16 @@ export const ReviewPage = bindServices(() => {
 
   return (
     <Layout>
+      <ConfirmDeleteModal
+        isOpen={pendingDelete !== null}
+        title="删除回顾模式"
+        message="确定要删除这个回顾模式吗？"
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) void service.deleteProfile(pendingDelete);
+          setPendingDelete(null);
+        }}
+      />
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         {/* Top Tab Bar */}
         <div className="flex-shrink-0 bg-white dark:bg-dark-800 border-b border-gray-200 dark:border-dark-700">
@@ -61,14 +73,16 @@ export const ReviewPage = bindServices(() => {
         {/* Content Area */}
         <div className="flex-1 flex overflow-hidden">
           {/* Left Sidebar - only shown in AI review mode */}
-          {service.reviewType === 'ai' && <ReviewSidebar />}
+          {service.reviewType === 'ai' && <ReviewSidebar onDelete={setPendingDelete} />}
 
           {/* Main Content Area */}
           <main className="flex-1 flex flex-col min-w-0 bg-white dark:bg-dark-800 overflow-hidden">
             <div className="flex-1 overflow-y-auto">
               <div className="max-w-2xl mx-auto px-8 py-6">
                 {/* Setup - AI Review */}
-                {service.step === 'setup' && service.reviewType === 'ai' && <ProfileDetailPanel />}
+                {service.step === 'setup' && service.reviewType === 'ai' && (
+                  <ProfileDetailPanel onDelete={setPendingDelete} />
+                )}
 
                 {/* Setup - Spaced Repetition */}
                 {service.step === 'setup' && service.reviewType === 'sr' && (

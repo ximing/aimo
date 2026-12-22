@@ -25,10 +25,14 @@ export const userModelApi = {
   /**
    * Get all models for current user
    */
-  getModels: async (): Promise<UserModelListDto> => {
+  getModels: async (signal?: AbortSignal): Promise<UserModelListDto> => {
     const response = await request.get<unknown, ApiResponse<UserModelListDto>>(
-      '/api/v1/user-models'
+      '/api/v1/user-models',
+      { signal }
     );
+    if (response?.code !== 0 || !Array.isArray(response.data?.models)) {
+      throw new Error('模型列表响应无效');
+    }
     return response.data;
   },
 

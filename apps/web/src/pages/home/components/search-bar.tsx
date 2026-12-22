@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState, useEffect } from 'react';
 import { view, useService } from '@rabjs/react';
 import { MemoService } from '../../../services/memo.service';
@@ -41,7 +42,7 @@ export const SearchBar = view(() => {
         </svg>
       </div>
 
-      <input
+      <TextField
         type="text"
         value={query}
         onChange={(e) => setQuery(e.target.value)}

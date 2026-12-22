@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/controls';
 import { view, useService } from '@rabjs/react';
 import { MemoService } from '../../../services/memo.service';
 
@@ -9,27 +10,31 @@ export const FilterBar = view(() => {
       {/* Sort By */}
       <div className="flex items-center gap-2">
         <label className="text-sm font-medium text-gray-700 dark:text-dark-300">排序方式:</label>
-        <select
+        <Select<'createdAt' | 'updatedAt'>
+          label="排序方式"
+          className="w-32"
           value={memoService.sortBy}
-          onChange={(e) => memoService.setSortBy(e.target.value as 'createdAt' | 'updatedAt')}
-          className="px-3 py-2 border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-700 text-gray-900 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none text-sm transition-colors"
-        >
-          <option value="createdAt">创建时间</option>
-          <option value="updatedAt">修改时间</option>
-        </select>
+          onChange={(value) => memoService.setSortBy(value)}
+          options={[
+            { value: 'createdAt', label: '创建时间' },
+            { value: 'updatedAt', label: '修改时间' },
+          ]}
+        />
       </div>
 
       {/* Sort Order */}
       <div className="flex items-center gap-2">
         <label className="text-sm font-medium text-gray-700 dark:text-dark-300">顺序:</label>
-        <select
+        <Select<'asc' | 'desc'>
+          label="排序顺序"
+          className="w-32"
           value={memoService.sortOrder}
-          onChange={(e) => memoService.setSortOrder(e.target.value as 'asc' | 'desc')}
-          className="px-3 py-2 border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-700 text-gray-900 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none text-sm transition-colors"
-        >
-          <option value="desc">最新优先</option>
-          <option value="asc">最旧优先</option>
-        </select>
+          onChange={(value) => memoService.setSortOrder(value)}
+          options={[
+            { value: 'desc', label: '最新优先' },
+            { value: 'asc', label: '最旧优先' },
+          ]}
+        />
       </div>
 
       {/* Stats */}

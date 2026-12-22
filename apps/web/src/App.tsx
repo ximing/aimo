@@ -11,6 +11,7 @@ import { ExportData } from './pages/settings/components/export-data';
 import { About } from './pages/settings/components/about';
 import { PushRulesSettings } from './pages/settings/components/push-rule';
 import { SpacedRepetitionSettings } from './pages/settings/components/spaced-repetition';
+import { DesktopSettings } from './pages/settings/components/desktop-settings';
 import { TagSettings } from './pages/settings/components/tag-settings';
 import { ApiTokensPage } from './pages/settings/api-tokens';
 import AIExplorePage from './pages/ai-explore';
@@ -69,6 +70,7 @@ function App() {
         >
           <Route index element={<Navigate to="/settings/account" replace />} />
           <Route path="account" element={<AccountSettings />} />
+          <Route path="desktop" element={<DesktopSettings />} />
           <Route path="push-rules" element={<PushRulesSettings />} />
           <Route path="models" element={<ModelSettings />} />
           <Route path="tags" element={<TagSettings />} />

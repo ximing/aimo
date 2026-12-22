@@ -1,3 +1,4 @@
+import { TextField } from '@/components/ui/controls';
 import { useState, useRef, useEffect } from 'react';
 import { view, useService } from '@rabjs/react';
 import { MemoService } from '../../../services/memo.service';
@@ -97,7 +98,7 @@ export const SearchSortBar = view(() => {
         </svg>
 
         {/* Input - Flex grow but reserve space for suffix buttons */}
-        <input
+        <TextField
           ref={inputRef}
           type="text"
           value={localSearch}

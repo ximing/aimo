@@ -4,7 +4,12 @@
 @interface OffscreenCard : AIMOCard
 @end
 @implementation OffscreenCard
-- (void)show {}
+- (void)show {
+    if (!self.panel) {
+        [self makePanel];
+        [self notifySettings];
+    }
+}
 - (void)focusEditor {}
 @end
 
@@ -34,6 +39,18 @@ static void snapshot(NSView *view, NSString *name) {
         writeToFile:[name stringByAppendingString:@".png"] atomically:YES];
 }
 
+static id evaluate(WKWebView *view, NSString *script) {
+    __block BOOL done = NO;
+    __block id value = nil;
+    [view callAsyncJavaScript:script arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) {
+            value = error ? nil : result;
+            done = YES;
+        }];
+    waitFor(^BOOL{ return done; }, @"settings reply");
+    return value;
+}
+
 static void openAction(const char *action, const char *mid) {
     expect(strcmp(action, "open") == 0 && strcmp(mid,"m2") == 0, @"private link");
 }
@@ -52,6 +69,7 @@ int main(int argc, char **argv) {
         WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0,0,400,400) configuration:config];
         AIMOCard *c = [OffscreenCard new];
         c.open = openAction;
+        c.origin = origin;
         [c makePanel];
         c.panel.delegate = nil;
         expect(!c.panel.visible && !c.panel.hidesOnDeactivate &&
@@ -113,8 +131,30 @@ int main(int argc, char **argv) {
         [model refresh:YES];
         waitFor(^BOOL{ return model.needsLogin; }, @"expired session");
         expect(!model.items.count && !model.account && !c.editor, @"cleared on unauthorized");
-        [c watch:nil];
         [model stop];
+        c.model = nil;
+        // Check the JavaScript type before bridging back. NSNumber's isEqual:
+        // treats 1 and true as equal, but the settings page requires booleans.
+        NSString *command = @"const value = await webkit.messageHandlers.aimoDesktopCard.postMessage('%@');"
+            "if (typeof value !== 'boolean') throw new TypeError('Expected boolean'); return value;";
+        NSString *status = [NSString stringWithFormat:command, @"status"];
+        NSString *disable = [NSString stringWithFormat:command, @"disable"];
+        NSString *enable = [NSString stringWithFormat:command, @"enable"];
+        expect([evaluate(view,status) isEqual:@YES], @"read desktop state");
+        expect(!evaluate(view,disable) && c.panel, @"reject writes outside settings");
+        c.origin = [NSURL URLWithString:@"https://other.invalid"];
+        expect(!evaluate(view,status), @"reject other origins");
+        c.origin = origin;
+        evaluate(view, @"history.pushState({}, '', '/settings/desktop'); window.changes=0;"
+            "addEventListener('aimo:desktop-card-changed',()=>window.changes++)");
+        waitFor(^BOOL{ return [view.URL.path isEqual:@"/settings/desktop"]; }, @"settings route");
+        expect([evaluate(view,disable) isEqual:@NO] && !c.panel, @"settings disable");
+        expect([evaluate(view,enable) isEqual:@YES] && c.panel, @"settings enable");
+        expect([evaluate(view,enable) isEqual:@YES], @"idempotent set");
+        [c hide:nil];
+        expect([evaluate(view,status) isEqual:@NO], @"native hide");
+        expect([evaluate(view,@"return window.changes") isEqual:@3], @"menu and settings notifications");
+        [c watch:nil];
         puts("PASS desktop card");
     }
     return 0;

@@ -1,3 +1,4 @@
+import { TextField, TextArea } from '@/components/ui/controls';
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { view, useService } from '@rabjs/react';
 import { Layout } from '../../components/layout';
@@ -670,7 +671,7 @@ export const AIExplorePage = view(() => {
                     {/* Vertical divider */}
                     <div className="self-center w-px h-5 bg-gray-200 dark:bg-dark-600 flex-shrink-0" />
 
-                    <textarea
+                    <TextArea
                       ref={inputRef}
                       value={inputValue}
                       onChange={(e) => setInputValue(e.target.value)}
@@ -834,7 +835,7 @@ export const AIExplorePage = view(() => {
               </button>
             </div>
 
-            <input
+            <TextField
               type="text"
               value={editingTitle}
               onChange={(e) => setEditingTitle(e.target.value)}
