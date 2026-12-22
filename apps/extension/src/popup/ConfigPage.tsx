@@ -1,3 +1,5 @@
+import { COLORS } from './colors.js';
+import { TextField, CategoryPicker } from './FormControls.js';
 import { useState, useEffect } from 'react';
 import { login, testConnection, getCategories, type Category } from '../api/aimo.js';
 import { setConfig, getSettings, setSettings } from '../storage/index.js';
@@ -16,48 +18,6 @@ interface FormErrors {
   token?: string;
   general?: string;
 }
-
-// AIMO brand colors - matching apps/web
-const COLORS = {
-  primary: '#22c55e', // primary-500
-  primaryHover: '#16a34a', // primary-600
-  background: {
-    light: '#ffffff',
-    dark: '#1a1a1a', // dark-900
-  },
-  surface: {
-    light: '#f9fafb',
-    dark: '#2a2a2a', // dark-800
-  },
-  text: {
-    light: '#1f2937',
-    dark: '#f3f4f6',
-  },
-  textSecondary: {
-    light: '#6b7280',
-    dark: '#9ca3af',
-  },
-  border: {
-    light: '#e5e7eb',
-    dark: '#374151',
-  },
-  input: {
-    light: '#ffffff',
-    dark: '#374151',
-  },
-  error: {
-    light: '#fef2f2',
-    dark: '#450a0a',
-  },
-  errorBorder: {
-    light: '#fecaca',
-    dark: '#7f1d1d',
-  },
-  errorText: {
-    light: '#dc2626',
-    dark: '#fca5a5',
-  },
-};
 
 // Sun icon for light mode
 function SunIcon() {
@@ -124,6 +84,7 @@ function ComputerIcon() {
 }
 
 export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPageProps) {
+  const [connected, setConnected] = useState(false);
   const [url, setUrl] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -301,6 +262,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
   };
 
   const handleTestConnection = async () => {
+    setConnected(false);
     if (!validateUrl(url)) {
       return;
     }
@@ -313,7 +275,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
       const isConnected = await testConnection(normalizedUrl);
 
       if (isConnected) {
-        alert('连接成功！');
+        setConnected(true);
       } else {
         setErrors((prev) => ({ ...prev, url: '无法连接到服务器' }));
       }
@@ -390,19 +352,6 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
       fontWeight: 500,
       color: isDarkMode ? '#d1d5db' : '#374151',
     },
-    input: {
-      padding: '10px 12px',
-      fontSize: '14px',
-      borderRadius: '8px',
-      border: `1px solid ${isDarkMode ? COLORS.border.dark : COLORS.border.light}`,
-      backgroundColor: isDarkMode ? COLORS.input.dark : COLORS.input.light,
-      color: isDarkMode ? COLORS.text.dark : COLORS.text.light,
-      outline: 'none',
-      transition: 'border-color 0.2s, box-shadow 0.2s',
-    },
-    inputError: {
-      borderColor: '#ef4444',
-    },
     errorText: {
       fontSize: '12px',
       color: '#ef4444',
@@ -470,16 +419,6 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
     tabActive: {
       backgroundColor: COLORS.primary,
       color: '#ffffff',
-    },
-    select: {
-      padding: '10px 12px',
-      fontSize: '14px',
-      borderRadius: '8px',
-      border: `1px solid ${isDarkMode ? COLORS.border.dark : COLORS.border.light}`,
-      backgroundColor: isDarkMode ? COLORS.input.dark : COLORS.input.light,
-      color: isDarkMode ? COLORS.text.dark : COLORS.text.light,
-      outline: 'none',
-      cursor: 'pointer',
     },
     themeToggle: {
       display: 'flex',
@@ -550,23 +489,29 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
             <label htmlFor="url" style={styles.label}>
               服务器地址
             </label>
-            <input
+            <TextField
               id="url"
               type="text"
               value={url}
               onChange={(e) => {
+                setConnected(false);
                 setUrl(e.target.value);
                 if (errors.url) {
                   setErrors((prev) => ({ ...prev, url: undefined }));
                 }
               }}
               placeholder="https://aimo.example.com"
-              style={{
-                ...styles.input,
-                ...(errors.url ? styles.inputError : {}),
-              }}
+              invalid={Boolean(errors.url)}
               disabled={isLoading}
             />
+            {connected && (
+              <span
+                role="status"
+                style={{ color: isDarkMode ? '#4ade80' : '#15803d', fontSize: '12px' }}
+              >
+                连接成功
+              </span>
+            )}
             {errors.url ? (
               <span style={styles.errorText}>{errors.url}</span>
             ) : (
@@ -657,7 +602,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
                 <label htmlFor="email" style={styles.label}>
                   用户名 / 邮箱
                 </label>
-                <input
+                <TextField
                   id="email"
                   type="text"
                   value={email}
@@ -668,10 +613,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
                     }
                   }}
                   placeholder="your@email.com"
-                  style={{
-                    ...styles.input,
-                    ...(errors.email ? styles.inputError : {}),
-                  }}
+                  invalid={Boolean(errors.email)}
                   disabled={isLoading}
                 />
                 {errors.email && <span style={styles.errorText}>{errors.email}</span>}
@@ -681,7 +623,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
                 <label htmlFor="password" style={styles.label}>
                   密码
                 </label>
-                <input
+                <TextField
                   id="password"
                   type="password"
                   value={password}
@@ -692,10 +634,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
                     }
                   }}
                   placeholder="••••••••"
-                  style={{
-                    ...styles.input,
-                    ...(errors.password ? styles.inputError : {}),
-                  }}
+                  invalid={Boolean(errors.password)}
                   disabled={isLoading}
                 />
                 {errors.password && <span style={styles.errorText}>{errors.password}</span>}
@@ -706,7 +645,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
               <label htmlFor="token" style={styles.label}>
                 Token
               </label>
-              <input
+              <TextField
                 id="token"
                 type="password"
                 value={token}
@@ -717,10 +656,7 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
                   }
                 }}
                 placeholder="请输入您的 API Token"
-                style={{
-                  ...styles.input,
-                  ...(errors.token ? styles.inputError : {}),
-                }}
+                invalid={Boolean(errors.token)}
                 disabled={isLoading}
               />
               {errors.token && <span style={styles.errorText}>{errors.token}</span>}
@@ -797,19 +733,12 @@ export function ConfigPage({ onConfigSaved, initialErrorMessage }: ConfigPagePro
           {/* Settings Tab */}
           <div style={styles.fieldGroup}>
             <label style={styles.label}>默认分类</label>
-            <select
+            <CategoryPicker
               value={selectedCategoryId}
-              onChange={(e) => handleCategoryChange(e.target.value)}
-              style={styles.select}
+              categories={categories}
+              onChange={handleCategoryChange}
               disabled={isLoadingCategories}
-            >
-              <option value="">不选择分类</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
+            />
             <span
               style={{
                 fontSize: '12px',

@@ -22,6 +22,7 @@ export function ContentList({ isDarkMode, onAuthError }: ContentListProps) {
   const [uploadingItems, setUploadingItems] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState({ completed: 0, total: 0 });
+  const [clearState, setClearState] = useState<'idle' | 'confirm' | 'clearing' | 'error'>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
 
@@ -49,6 +50,7 @@ export function ContentList({ isDarkMode, onAuthError }: ContentListProps) {
     ) => {
       if (areaName === 'session' && changes.aimo_pending_items) {
         const newItems = changes.aimo_pending_items.newValue || [];
+        setClearState('idle');
         setPendingItems(newItems);
       }
     };
@@ -186,13 +188,13 @@ export function ContentList({ isDarkMode, onAuthError }: ContentListProps) {
   };
 
   const handleClearAll = async () => {
-    if (confirm('确定要清空所有待保存内容吗？')) {
-      try {
-        await clearPendingItems();
-        setPendingItems([]);
-      } catch (error) {
-        console.error('Failed to clear items:', error);
-      }
+    setClearState('clearing');
+    try {
+      await clearPendingItems();
+      setPendingItems([]);
+      setClearState('idle');
+    } catch {
+      setClearState('error');
     }
   };
 
@@ -559,38 +561,71 @@ export function ContentList({ isDarkMode, onAuthError }: ContentListProps) {
         ))}
       </div>
 
-      <div style={styles.footer}>
-        <button
-          style={{
-            ...styles.primaryButton,
-            ...(isSaving ? styles.disabledButton : {}),
-          }}
-          onClick={handleSaveToAIMO}
-          disabled={isSaving}
-          onMouseEnter={(e) => {
-            if (!isSaving) {
-              e.currentTarget.style.backgroundColor = '#16a34a';
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (!isSaving) {
-              e.currentTarget.style.backgroundColor = '#22c55e';
+      {clearState !== 'idle' ? (
+        <div
+          style={styles.footer}
+          role="group"
+          aria-label="清空待保存内容"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && clearState !== 'clearing') {
+              event.preventDefault();
+              setClearState('idle');
             }
           }}
         >
-          {isSaving ? '保存中...' : '保存到 AIMO'}
-        </button>
-        <button
-          style={{
-            ...styles.secondaryButton,
-            ...(isSaving ? styles.disabledButton : {}),
-          }}
-          onClick={handleClearAll}
-          disabled={isSaving}
-        >
-          取消
-        </button>
-      </div>
+          <span role="status" style={{ ...styles.sectionTitle, alignSelf: 'center' }}>
+            {clearState === 'error' ? '清空失败，请重试' : `清空全部 ${pendingItems.length} 项？`}
+          </span>
+          <button
+            autoFocus
+            style={styles.secondaryButton}
+            disabled={clearState === 'clearing'}
+            onClick={() => setClearState('idle')}
+          >
+            取消
+          </button>
+          <button
+            style={{ ...styles.primaryButton, backgroundColor: '#dc2626' }}
+            disabled={clearState === 'clearing'}
+            onClick={handleClearAll}
+          >
+            {clearState === 'clearing' ? '清空中…' : '确认清空'}
+          </button>
+        </div>
+      ) : (
+        <div style={styles.footer}>
+          <button
+            style={{
+              ...styles.primaryButton,
+              ...(isSaving ? styles.disabledButton : {}),
+            }}
+            onClick={handleSaveToAIMO}
+            disabled={isSaving}
+            onMouseEnter={(e) => {
+              if (!isSaving) {
+                e.currentTarget.style.backgroundColor = '#16a34a';
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!isSaving) {
+                e.currentTarget.style.backgroundColor = '#22c55e';
+              }
+            }}
+          >
+            {isSaving ? '保存中...' : '保存到 AIMO'}
+          </button>
+          <button
+            style={{
+              ...styles.secondaryButton,
+              ...(isSaving ? styles.disabledButton : {}),
+            }}
+            onClick={() => setClearState('confirm')}
+            disabled={isSaving}
+          >
+            清空
+          </button>
+        </div>
+      )}
 
       {isSaving && (
         <div style={styles.progressContainer}>

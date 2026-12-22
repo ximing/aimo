@@ -1,3 +1,4 @@
+import { TextArea } from './FormControls.js';
 import { useState } from 'react';
 import type { PendingItem } from '../types/index.js';
 
@@ -207,19 +208,6 @@ export function ContentItem({
       display: 'flex',
       flexDirection: 'column',
       gap: '8px',
-    },
-    editTextarea: {
-      width: '100%',
-      minHeight: '80px',
-      padding: '8px',
-      fontSize: '13px',
-      lineHeight: 1.4,
-      border: `1px solid ${isDarkMode ? '#4b5563' : '#e5e7eb'}`,
-      borderRadius: '6px',
-      backgroundColor: isDarkMode ? '#1f2937' : '#ffffff',
-      color: isDarkMode ? '#f3f4f6' : '#1f2937',
-      resize: 'vertical' as const,
-      fontFamily: 'inherit',
     },
     editActions: {
       display: 'flex',
@@ -445,8 +433,8 @@ export function ContentItem({
     return (
       <div style={styles.itemCard}>
         <div style={styles.editContainer}>
-          <textarea
-            style={styles.editTextarea}
+          <TextArea
+            aria-label="编辑待保存内容"
             value={editedContent}
             onChange={(e) => setEditedContent(e.target.value)}
             autoFocus
