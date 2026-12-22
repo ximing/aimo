@@ -826,7 +826,9 @@ export const MemoEditorForm = view(
 
       const handleSelectCategory = (categoryId: string | null) => {
         // 点击已选中的分类时取消选中
-        setSelectedCategoryId(categoryId !== null && categoryId === selectedCategoryId ? null : categoryId);
+        setSelectedCategoryId(
+          categoryId !== null && categoryId === selectedCategoryId ? null : categoryId
+        );
         setIsCategoryDropdownOpen(false);
       };
 
@@ -942,6 +944,18 @@ export const MemoEditorForm = view(
         <>
           <form
             ref={formRef}
+            data-aimo-busy={Boolean(
+              mode === 'edit' ||
+              loading ||
+              isSubmitting ||
+              uploadingFiles.size ||
+              attachments.length ||
+              selectedRelations.length ||
+              selectedTags.length ||
+              content ||
+              isPublic ||
+              selectedCategoryId !== (defaultCategoryId || null)
+            )}
             onSubmit={handleSubmit}
             onFocusCapture={handleFormFocus}
             noValidate

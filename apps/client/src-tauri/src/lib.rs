@@ -1,5 +1,8 @@
 use tauri::Manager;
 
+#[cfg(target_os = "macos")]
+mod desktop;
+
 const MAIN_LABEL: &str = "main";
 const OIDC_AUTH_ORIGIN: &str = "https://super-agent-auth.aimo.plus";
 
@@ -16,6 +19,12 @@ pub fn run() {
         )
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
+            #[cfg(target_os = "macos")]
+            "card" => desktop::menu(app, false),
+            #[cfg(target_os = "macos")]
+            "quick-note" => desktop::menu(app, true),
+            #[cfg(target_os = "macos")]
+            "show-main" => show_main(app),
             "reload" => reload_main(app),
             "devtools" => toggle_devtools(app),
             "github" => {
@@ -24,7 +33,11 @@ pub fn run() {
             _ => {}
         })
         .setup(|app| {
-            install_main_window(app)?;
+            #[cfg(target_os = "macos")]
+            if desktop::setup(app.handle()) {
+                return Ok(());
+            }
+            install_main_window(app.handle(), None)?;
             Ok(())
         })
         .on_window_event(on_window_event)
@@ -41,6 +54,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         if window.label() == MAIN_LABEL {
             api.prevent_close();
             let _ = window.hide();
+            desktop::release_when_idle(window.app_handle());
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -49,20 +63,24 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     #[cfg(target_os = "macos")]
-    if let tauri::RunEvent::Reopen {
-        has_visible_windows,
-        ..
-    } = event
-    {
-        if !has_visible_windows {
-            show_main(app);
-        }
+    match event {
+        tauri::RunEvent::Reopen { .. } => show_main(app),
+        // Dropping the final Tauri window must leave the AppKit panel running.
+        tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        _ => {}
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, event);
 }
 
 fn show_main(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    desktop::reopening();
+    if app.get_webview_window(MAIN_LABEL).is_none() && install_main_window(app, None).is_err() {
+        return;
+    }
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -160,6 +178,12 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tau
 
     #[cfg(target_os = "macos")]
     {
+        window.append_items(&[
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "show-main", "打开主窗口", true, Some("Cmd+0"))?,
+            &MenuItem::with_id(app, "card", "显示或隐藏桌面小组件", true, Some("Alt+Cmd+W"))?,
+            &MenuItem::with_id(app, "quick-note", "快速记录", true, Some("Alt+Cmd+N"))?,
+        ])?;
         let app_menu = Submenu::with_items(
             app,
             "AIMO",
@@ -204,10 +228,10 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tau
 
 /// Config marks the main window `create: false` so this can deny popup
 /// webviews. `target="_blank"` and Command-click otherwise do nothing.
-fn install_main_window(app: &tauri::App) -> tauri::Result<()> {
-    let origin = shell_origin(app.handle())
+fn install_main_window(app: &tauri::AppHandle, url: Option<tauri::Url>) -> tauri::Result<()> {
+    let origin = shell_origin(app)
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
@@ -215,7 +239,8 @@ fn install_main_window(app: &tauri::App) -> tauri::Result<()> {
         .find(|window| window.label == MAIN_LABEL)
         .cloned()
         .expect("main window config");
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    config.url = tauri::WebviewUrl::External(url.unwrap_or_else(|| origin.clone()));
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
         .on_navigation(move |url| {
             if is_app_navigation(url, &origin) {
                 return true;
@@ -232,6 +257,10 @@ fn install_main_window(app: &tauri::App) -> tauri::Result<()> {
             tauri::webview::NewWindowResponse::Deny
         })
         .build()?;
+    #[cfg(target_os = "macos")]
+    desktop::watch(&window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
     Ok(())
 }
 

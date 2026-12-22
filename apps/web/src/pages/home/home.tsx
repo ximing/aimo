@@ -16,6 +16,7 @@ import { CalendarHeatmap } from '../../components/calendar-heatmap';
 import { OnThisDayBanner } from './components/on-this-day-banner';
 import { DailyRecommendations } from './components/daily-recommendations';
 import { TagList } from './components/tag-list';
+import { MemoDetailModal } from './components/memo-detail-modal';
 import { RelatedMemosModal } from './components/related-memos-modal';
 
 // LocalStorage key for heatmap collapsed state
@@ -64,8 +65,11 @@ export const HomePage = view(() => {
     getIsCompactLayout() ? true : loadCollapsedState()
   );
   const [selectedMemoId, setSelectedMemoId] = useState<string | null>(null);
+  const [fromCard, setFromCard] = useState(false);
   const [showRelatedModal, setShowRelatedModal] = useState(false);
-  const [selectedMemoForRelated, setSelectedMemoForRelated] = useState<MemoListItemDto | null>(null);
+  const [selectedMemoForRelated, setSelectedMemoForRelated] = useState<MemoListItemDto | null>(
+    null
+  );
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(HEATMAP_COMPACT_QUERY);
@@ -85,6 +89,14 @@ export const HomePage = view(() => {
       setIsCollapsed(loadCollapsedState());
     }
   }, [isCompact]);
+
+  const readMemo = useCallback((params: URLSearchParams) => {
+    const id = params.get('memo');
+    const card = params.get('view') === 'card';
+    // The card opens a private detail by ID even when it isn't in the first page.
+    setFromCard(card && !!id && /^[a-zA-Z0-9_-]{1,128}$/.test(id));
+    setSelectedMemoId(id || null);
+  }, []);
 
   // Parse URL params on mount and when URL changes
   useEffect(() => {
@@ -109,14 +121,8 @@ export const HomePage = view(() => {
       memoService.setTagFilter(null);
     }
 
-    // Handle memo from URL
-    const memoParam = urlParams.get('memo');
-    if (memoParam) {
-      setSelectedMemoId(decodeURIComponent(memoParam));
-    } else {
-      setSelectedMemoId(null);
-    }
-  }, [memoService]);
+    readMemo(urlParams);
+  }, [memoService, readMemo]);
 
   // Update URL when selected date changes
   useEffect(() => {
@@ -165,11 +171,13 @@ export const HomePage = view(() => {
         } else {
           next.delete('memo');
         }
+        if (fromCard) next.set('view', 'card');
+        else if (next.get('view') === 'card') next.delete('view');
         return next;
       },
       { replace: true }
     );
-  }, [selectedMemoId, setSearchParams]);
+  }, [selectedMemoId, fromCard, setSearchParams]);
 
   // Handle browser back/forward buttons
   useEffect(() => {
@@ -177,7 +185,6 @@ export const HomePage = view(() => {
       const urlParams = new URLSearchParams(window.location.search);
       const tagParam = urlParams.get('tag');
       const tagsParams = urlParams.getAll('tags');
-      const memoParam = urlParams.get('memo');
 
       if (tagsParams.length > 0) {
         // Tags from URL
@@ -188,20 +195,28 @@ export const HomePage = view(() => {
         memoService.clearAllTagFilters();
       }
 
-      // Handle memo from URL
-      if (memoParam) {
-        setSelectedMemoId(decodeURIComponent(memoParam));
-      } else {
-        setSelectedMemoId(null);
-      }
+      readMemo(urlParams);
     };
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  }, [memoService, readMemo]);
+
+  useEffect(() => {
+    const onQuickSave = () => {
+      if (!memoService.loading && memoService.page === 1) void memoService.fetchMemos();
+      void memoService.fetchActivityStats();
+    };
+    window.addEventListener('aimo:quick-saved', onQuickSave);
+    return () => window.removeEventListener('aimo:quick-saved', onQuickSave);
   }, [memoService]);
 
   // Open RelatedMemosModal when selectedMemoId changes
   useEffect(() => {
+    if (fromCard) {
+      setShowRelatedModal(false);
+      return;
+    }
     if (selectedMemoId) {
       // Find the memo from memoService.memos
       const memo = memoService.memos.find((m) => m.memoId === selectedMemoId);
@@ -210,7 +225,7 @@ export const HomePage = view(() => {
         setShowRelatedModal(true);
       }
     }
-  }, [selectedMemoId, memoService.memos]);
+  }, [selectedMemoId, fromCard, memoService.memos]);
 
   // Fetch user info on mount to keep it up to date
   useEffect(() => {
@@ -460,6 +475,19 @@ export const HomePage = view(() => {
           </div>
         </div>
       </div>
+
+      {fromCard && selectedMemoId && (
+        <MemoDetailModal
+          key={selectedMemoId}
+          isOpen
+          memoId={selectedMemoId}
+          onQuote={handleQuoteFromSidebar}
+          onClose={() => {
+            setSelectedMemoId(null);
+            setFromCard(false);
+          }}
+        />
+      )}
 
       {/* Related Memos Modal */}
       <RelatedMemosModal

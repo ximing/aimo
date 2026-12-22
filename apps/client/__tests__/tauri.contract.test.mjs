@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readFileSync(path.join(root, relative), 'utf8');
@@ -17,7 +18,7 @@ describe('Tauri desktop contract', () => {
   it('loads the hosted site in production and vite on 5173 in dev', () => {
     assert.equal(conf.identifier, 'com.aimo.app');
     assert.equal(conf.productName, 'AIMO');
-    assert.equal(conf.version, '0.9.11');
+    assert.equal(conf.version, '0.9.12');
     assert.equal(conf.build.devUrl, 'http://localhost:5173');
     assert.equal(conf.build.frontendDist, 'https://aimo.plus');
     assert.equal(conf.build.beforeBuildCommand, undefined);
@@ -123,5 +124,48 @@ describe('Tauri desktop contract', () => {
     assert.match(workflow, /aimo\.plus/);
     assert.match(workflow, /frontendDist/);
     assert.doesNotMatch(workflow, /electron-builder/);
+  });
+});
+
+describe('macOS main window release', () => {
+  const script = read('src-tauri/src/can-release.js');
+  function mayRelease({
+    busy = 'false',
+    fields = [],
+    dialog = false,
+    ready = true,
+    legacy = false,
+    count = 0,
+  } = {}) {
+    const form = {
+      dataset: legacy ? {} : { aimoBusy: busy },
+      querySelector: (selector) => {
+        if (selector.includes('添加附件')) return { title: '添加附件 (' + count + '/9)' };
+        // Recommendations are enabled by default on older hosted pages.
+        if (selector.includes('aria-pressed') && !selector.includes('推荐相关笔记')) return {};
+        return null;
+      },
+    };
+    const document = {
+      readyState: ready ? 'complete' : 'loading',
+      querySelectorAll: () => fields,
+      querySelector: (selector) =>
+        selector.includes('Create new memo') ? form : dialog || busy === 'true',
+    };
+    return runInNewContext(script, { document, location: { pathname: '/home' } });
+  }
+
+  it('keeps drafts, uploads, dialogs and incomplete pages alive', () => {
+    assert.equal(mayRelease(), true);
+    assert.equal(mayRelease({ fields: [{ value: '未提交' }] }), false);
+    assert.equal(mayRelease({ fields: [{ files: [{}] }] }), false);
+    assert.equal(mayRelease({ busy: 'true' }), false);
+    assert.equal(mayRelease({ dialog: true }), false);
+    assert.equal(mayRelease({ ready: false }), false);
+  });
+
+  it('allows a pristine legacy home but preserves attachments', () => {
+    assert.equal(mayRelease({ legacy: true }), true);
+    assert.equal(mayRelease({ legacy: true, count: 1 }), false);
   });
 });
