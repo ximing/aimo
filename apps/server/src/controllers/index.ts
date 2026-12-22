@@ -19,6 +19,7 @@ import { NotificationController } from './v1/notification.controller.js';
 import { SpacedRepetitionController } from './v1/spaced-repetition.controller.js';
 import { TagV1Controller } from './v1/tag.controller.js';
 import { UserV1Controller } from './v1/user.controller.js';
+import { UserFeatureConfigController } from './v1/user-feature-config.controller.js';
 import { UserModelController } from './v1/user-model.controller.js';
 import { UserTokenController } from './v1/user-token.controller.js';
 import { SystemController } from './v1/system.controller.js';
@@ -34,6 +35,7 @@ export const controllers = [
   OidcV1Controller,
   UserV1Controller,
   UserModelController,
+  UserFeatureConfigController,
   UserTokenController,
   CategoryV1Controller,
   DebugBAController,
