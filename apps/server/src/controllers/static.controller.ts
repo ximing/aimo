@@ -31,6 +31,7 @@ export class StaticController {
     try {
       if (existsSync(this.indexPath)) {
         const html = readFileSync(this.indexPath, 'utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.send(html);
       }

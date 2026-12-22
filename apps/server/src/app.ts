@@ -19,6 +19,7 @@ import { runMigrations } from './db/migrate.js';
 import { initIOC } from './ioc.js';
 import { authHandler } from './middlewares/auth-handler.js';
 import { errorHandler } from './middlewares/error-handler.js';
+import { webAssets } from './middlewares/web-assets.js';
 import { logOidcStartup } from './services/oidc.service.js';
 import { SchedulerService } from './services/scheduler.service.js';
 import { LanceDbService as LanceDatabaseService } from './sources/lancedb.js';
@@ -105,19 +106,7 @@ export async function createApp() {
   app.use(authHandler);
 
   // Serve static files from public directory (web build artifacts)
-  const publicPath = join(__dirname, '../public');
-  app.use(
-    express.static(publicPath, {
-      maxAge: '1d',
-      etag: false,
-      // Cache busting for JS and CSS files
-      setHeaders: (res, path) => {
-        if (/\.(js|css)$/.test(path)) {
-          res.set('Cache-Control', 'public, max-age=31536000, immutable');
-        }
-      },
-    })
-  );
+  app.use(webAssets(join(__dirname, '../public')));
 
   // 配置 routing-controllers
   useExpressServer(app, {
