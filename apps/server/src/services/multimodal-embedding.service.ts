@@ -316,8 +316,79 @@ export class MultimodalEmbeddingService {
     }
   }
 
+  private isLlmGateway(): boolean {
+    try {
+      return new URL(config.multimodal.baseURL).hostname === 'llm-api.aimo.plus';
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Call DashScope API to generate multimodal embeddings
+   * New API's Ali adaptor accepts one modality per input item and forwards
+   * dimensions only. output_type and video fps stay on the native DashScope path.
+   */
+  private toGatewayInput(contents: MultimodalContent[]): unknown[] {
+    return contents.map((content) => {
+      const flags = this.getModalityFlags(content);
+      if (flags.hasMultiImages) {
+        throw new Error('multi_images is not supported through the New API gateway');
+      }
+      const count = Number(flags.hasText) + Number(flags.hasImage) + Number(flags.hasVideo);
+      if (count !== 1) {
+        throw new Error('New API gateway embeddings accept one modality per content item');
+      }
+      if (flags.hasText) {
+        return { type: 'text', text: content.text };
+      }
+      if (flags.hasImage) {
+        return { type: 'image_url', image_url: { url: content.image } };
+      }
+      return { type: 'video_url', video_url: { url: content.video } };
+    });
+  }
+
+  private readEmbeddings(
+    data: DashScopeResponse & {
+      data?: Array<{ index?: number; embedding?: number[] }>;
+      error?: { message?: string };
+    },
+    contents: MultimodalContent[],
+    gateway: boolean
+  ): DashScopeEmbedding[] {
+    if (gateway) {
+      if (data.error?.message) {
+        throw new Error(data.error.message);
+      }
+      const rows = data.data;
+      if (!Array.isArray(rows) || rows.length === 0) {
+        throw new Error('Gateway embedding response missing data');
+      }
+      return rows.map((item, position) => {
+        const index = typeof item.index === 'number' ? item.index : position;
+        if (!Array.isArray(item.embedding)) {
+          throw new Error('Gateway embedding item missing numeric embedding vector');
+        }
+        const content = contents[index] ?? contents[position];
+        return {
+          index,
+          embedding: item.embedding,
+          type: content ? this.resolveModalityType(content) : 'text',
+        };
+      });
+    }
+
+    if (data.code) {
+      throw new Error(`DashScope API error: ${data.code}${data.message ? ` - ${data.message}` : ''}`);
+    }
+    if (!data.output?.embeddings || data.output.embeddings.length === 0) {
+      throw new Error('DashScope API response missing embeddings');
+    }
+    return data.output.embeddings;
+  }
+
+  /**
+   * Call DashScope, or the New API gateway when the base host is llm-api.aimo.plus.
    */
   private async callDashScopeAPI(contents: MultimodalContent[]): Promise<DashScopeEmbedding[]> {
     if (!config.multimodal.apiKey) {
@@ -330,21 +401,32 @@ export class MultimodalEmbeddingService {
 
     this.validateContents(contents);
 
-    const parameters = this.buildRequestParameters(contents);
-    const payload: Record<string, unknown> = {
-      model: config.multimodal.model,
-      input: {
-        contents,
-      },
-    };
-
-    if (parameters) {
-      payload.parameters = parameters;
+    const baseUrl = config.multimodal.baseURL.replace(/\/$/, '');
+    const gateway = this.isLlmGateway();
+    const payload: Record<string, unknown> = gateway
+      ? {
+          model: config.multimodal.model,
+          input: this.toGatewayInput(contents),
+          ...(typeof this.requestDimension === 'number'
+            ? { dimensions: this.requestDimension }
+            : {}),
+        }
+      : {
+          model: config.multimodal.model,
+          input: { contents },
+        };
+    if (!gateway) {
+      const parameters = this.buildRequestParameters(contents);
+      if (parameters) {
+        payload.parameters = parameters;
+      }
     }
 
     try {
       const response = await urllib.request(
-        `${config.multimodal.baseURL}/services/embeddings/multimodal-embedding/multimodal-embedding`,
+        gateway
+          ? `${baseUrl}/embeddings`
+          : `${baseUrl}/services/embeddings/multimodal-embedding/multimodal-embedding`,
         {
           method: 'POST',
           headers: {
@@ -367,18 +449,11 @@ export class MultimodalEmbeddingService {
         );
       }
 
-      const data = response.data as DashScopeResponse;
-      if (data.code) {
-        throw new Error(
-          `DashScope API error: ${data.code}${data.message ? ` - ${data.message}` : ''}`
-        );
-      }
-
-      if (!data.output?.embeddings || data.output.embeddings.length === 0) {
-        throw new Error('DashScope API response missing embeddings');
-      }
-
-      return data.output.embeddings;
+      const data = response.data as DashScopeResponse & {
+        data?: Array<{ index?: number; embedding?: number[] }>;
+        error?: { message?: string };
+      };
+      return this.readEmbeddings(data, contents, gateway);
     } catch (error) {
       throw new Error(
         `DashScope API call failed: ${error instanceof Error ? error.message : 'Unknown error'}`
