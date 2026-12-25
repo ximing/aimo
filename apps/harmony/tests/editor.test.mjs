@@ -1,0 +1,166 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+
+// Load the actual ArkTS data and request modules. Stub only the platform client, avoiding real accounts.
+function source(file) {
+  return readFileSync(new URL('../entry/src/main/ets/editor/' + file + '.ets', import.meta.url), 'utf8')
+}
+
+function moduleUrl(text) {
+  return 'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(text)).toString('base64')
+}
+
+const protocol = moduleUrl(source('../core/Protocol'))
+const model = moduleUrl(source('EditorData').replace("'../core/Protocol'", "'" + protocol + "'"))
+const { DraftFile, appendRecognized, checkDraft, fileFromPicker, memoWrite } = await import(model)
+const { api, saveDraft, recognizeImage, transcribe } = await import(moduleUrl(source('EditorRequests')
+  .replace("import { api } from '../core/Api';", 'export const api = {};')
+  .replace("'../core/Protocol'", "'" + protocol + "'")
+  .replaceAll("from './EditorData'", "from '" + model + "'")))
+
+const active = () => true
+const draft = () => ({
+  content: '  笔记  ', source: '', isPublic: false, categoryId: '', files: [], tags: [], relations: [],
+})
+
+test('new mixed tags, references, category and media use the server write contract', () => {
+  const voice = new DraftFile('/voice.m4a', 'voice.m4a', 'audio/mp4', 'attachment1')
+  const values = { ...draft(), files: [voice], tags: ['已有', '新增'], categoryId: 'c1',
+    source: 'https://example.test/a', relations: [{ memoId: 'm1' }] }
+  assert.deepEqual(memoWrite(values), {
+    content: '笔记', type: 'audio', attachments: ['attachment1'], isPublic: false,
+    source: 'https://example.test/a', categoryId: 'c1', tags: ['已有', '新增'], relationIds: ['m1'],
+  })
+})
+
+test('editing preserves untouched optional fields and clears removed items explicitly', () => {
+  const attachment = { attachmentId: 'att', filename: 'a.mp4', type: 'video/mp4', url: 'https://example.test/v' }
+  const original = { memoId: 'm', categoryId: 'c1', source: 'https://example.test/', attachments: [attachment],
+    tags: [{ name: '原标签' }], relations: [{ memoId: 'ref' }] }
+  const unchanged = { ...draft(), source: original.source, categoryId: original.categoryId,
+    files: [DraftFile.existing(attachment)], tags: ['原标签'], relations: original.relations }
+  assert.deepEqual(memoWrite(unchanged, original), { content: '笔记', isPublic: false })
+  assert.deepEqual(memoWrite(draft(), original), {
+    content: '笔记', type: 'text', isPublic: false, attachments: [], tags: [],
+    relationIds: [], source: '', categoryId: null,
+  })
+})
+
+test('invalid input and missing attachment IDs cannot be submitted', () => {
+  assert.throws(() => checkDraft({ ...draft(), content: '   ' }), /内容/)
+  assert.throws(() => checkDraft({ ...draft(), source: 'javascript:void(0)' }), /来源/)
+  assert.throws(() => checkDraft({ ...draft(), files: Array(10).fill({}) }), /9/)
+  assert.throws(() => memoWrite({ ...draft(), files: [new DraftFile('/p', 'p', 'image/jpeg')] }), /上传/)
+  assert.equal(fileFromPicker('file://a', 'A.HEIC', '').mime, 'image/heic')
+  assert.equal(fileFromPicker('file://b', 'B.MP4', '').mime, 'video/mp4')
+  assert.equal(fileFromPicker('file://c', 'file.unknown', '').mime, 'application/octet-stream')
+  assert.equal(fileFromPicker('file://d', 'a\r\n"b.jpg', '').name, 'a___b.jpg')
+})
+
+test('failed memo write reuses the existing uploaded file, including edits', async () => {
+  const file = fileFromPicker('file://image', 'a.jpg', '')
+  const values = { ...draft(), files: [file], source: 'https://example.test/a' }
+  const original = { memoId: 'a/b' }
+  let uploads = 0
+  api.upload = async (path, uri, filename, mime) => {
+    assert.deepEqual([path, uri, filename, mime], ['/attachments/upload', 'file://image', 'a.jpg', 'image/jpeg'])
+    uploads++
+    return { attachment: { attachmentId: 'a1' } }
+  }
+  api.put = async () => { throw new Error('network') }
+  await assert.rejects(saveDraft(values, original, active), /network/)
+  api.put = async (path, body) => {
+    assert.equal(path, '/memos/a%2Fb')
+    assert.deepEqual(body.attachments, ['a1'])
+    return { memo: { memoId: 'a/b' } }
+  }
+  const saved = await saveDraft(values, original, active)
+  assert.equal(saved.source, values.source)
+  assert.equal(uploads, 1)
+})
+
+test('OCR appends to live text and never submits an expired picker URI to the OCR API', async () => {
+  const file = new DraftFile('file://media/Photo/1', 'a.jpg', 'image/jpeg', 'a1')
+  api.get = async (path) => {
+    assert.equal(path, '/attachments/a1')
+    return { url: 'https://example.test/image.jpg' }
+  }
+  api.post = async (path, body) => {
+    assert.equal(path, '/ocr/parse')
+    assert.deepEqual(body.files, ['https://example.test/image.jpg'])
+    return { texts: ['识别 A', '识别 B'] }
+  }
+  const text = await recognizeImage(file, active)
+  assert.equal(appendRecognized('先写的文字', text), '先写的文字\n识别 A\n识别 B')
+  assert.throws(() => appendRecognized('原文', '  '), /未识别/)
+})
+
+test('stopping OCR mid-upload and immediately saving creates just one server attachment', async () => {
+  let processing = true
+  let uploads = 0
+  const pending = Promise.withResolvers()
+  const file = fileFromPicker('file://image', 'a.png', '')
+  api.upload = () => { uploads++; return pending.promise }
+  api.post = async (path, body) => {
+    assert.equal(path, '/memos')
+    assert.deepEqual(body.attachments, ['a1'])
+    return { memo: { memoId: 'm1' } }
+  }
+  const ocr = assert.rejects(recognizeImage(file, () => processing), /已取消/)
+  processing = false
+  const saved = saveDraft({ ...draft(), files: [file] }, undefined, active)
+  pending.resolve({ attachment: { attachmentId: 'a1' } })
+  await ocr
+  assert.equal((await saved).memoId, 'm1')
+  assert.equal(uploads, 1)
+})
+
+test('ASR resumes a pending task after network failure, combines channels and patches seconds', async () => {
+  const file = new DraftFile('/voice', 'voice.m4a', 'audio/mp4', 'a1')
+  let submissions = 0
+  let polls = 0
+  let seconds = 0
+  api.get = async (path) => {
+    if (path === '/attachments/a1') return { url: 'https://example.test/audio' }
+    if (path === '/asr/task/t1') {
+      if (!polls++) throw new Error('network')
+      return { status: 'SUCCEEDED' }
+    }
+    assert.equal(path, '/asr/result/t1')
+    return { status: 'SUCCEEDED', results: [{ transcripts: [
+      { text: '一', content_duration_in_milliseconds: 1200 },
+      { text: '二', content_duration_in_milliseconds: 2000 },
+    ] }] }
+  }
+  api.post = async (path, body) => {
+    assert.equal(path, '/asr/transcribe')
+    assert.deepEqual(body, { fileUrls: ['https://example.test/audio'], languageHints: ['zh', 'en'] })
+    submissions++
+    return { taskId: 't1', status: 'PENDING' }
+  }
+  api.patch = async (path, body) => {
+    assert.equal(path, '/attachments/a1/properties')
+    seconds = body.properties.duration
+  }
+  await assert.rejects(transcribe(file, active), /network/)
+  assert.equal(file.taskId, 't1')
+  assert.equal(await transcribe(file, active), '一二')
+  assert.equal(file.taskId, '')
+  assert.equal(seconds, 3)
+  assert.equal(submissions, 1)
+})
+
+test('leaving the editor mid-upload prevents the old draft writing into the next account', async () => {
+  let valid = true
+  let writes = 0
+  api.upload = async () => {
+    valid = false
+    return { attachment: { attachmentId: 'id' } }
+  }
+  api.post = async () => { writes++; return { memo: {} } }
+  await assert.rejects(saveDraft({ ...draft(), files: [fileFromPicker('/tmp/a', 'a.jpg', '')] },
+    undefined, () => valid), /已取消/)
+  assert.equal(writes, 0)
+})

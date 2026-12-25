@@ -1,0 +1,44 @@
+{
+  "color": [
+    {
+      "name": "ink",
+      "value": "#EBF3EF"
+    },
+    {
+      "name": "muted",
+      "value": "#A5B8B0"
+    },
+    {
+      "name": "paper",
+      "value": "#0E1816"
+    },
+    {
+      "name": "panel",
+      "value": "#182622"
+    },
+    {
+      "name": "line",
+      "value": "#2C403A"
+    },
+    {
+      "name": "accent",
+      "value": "#138571"
+    },
+    {
+      "name": "tint",
+      "value": "#22453D"
+    },
+    {
+      "name": "danger",
+      "value": "#FF9287"
+    },
+    {
+      "name": "window",
+      "value": "#0E1816"
+    },
+    {
+      "name": "link",
+      "value": "#6DE0BD"
+    }
+  ]
+}

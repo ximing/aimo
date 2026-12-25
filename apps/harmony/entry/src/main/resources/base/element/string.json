@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "entry_desc", "value": "记录与回顾你的卡片笔记" },
+    { "name": "record_reason", "value": "录制语音笔记并将录音转成文字" }
+  ]
+}

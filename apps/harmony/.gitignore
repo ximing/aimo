@@ -1,0 +1,17 @@
+.DS_Store
+*.iml
+.idea/
+.hvigor/
+.ohpm/
+.preview/
+oh_modules/
+build/
+local.properties
+*.p12
+*.p7b
+*.cer
+*.csr
+*.jks
+*.hap
+*.app
+agconnect-services.json

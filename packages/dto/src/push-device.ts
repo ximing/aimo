@@ -1,15 +1,17 @@
 /**
  * Device push registration.
- * The Android app obtains a Huawei Push Kit token and registers it here.
+ * Keep Android Push Kit V1 and HarmonyOS Push Kit V3 tokens in distinct namespaces.
  */
 
-export type PushProvider = 'huawei';
+export type PushProvider = 'huawei' | 'harmonyos';
 
 export class RegisterPushDeviceDto {
-  /** Push provider. Only `huawei` is supported. */
+  /** Android uses `huawei`, native HarmonyOS uses `harmonyos`. */
   provider!: PushProvider;
   /** Huawei Push Kit device token. */
   token!: string;
+  /** Replaced registration on this HarmonyOS installation, if a token rotated. */
+  previousId?: string;
 }
 
 export class PushDeviceDto {

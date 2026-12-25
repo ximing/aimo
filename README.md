@@ -55,7 +55,7 @@ AI First 卡片笔记。随手记下想法，检索、关联和复习交给 AI�
 
 - **Web 应用** - 响应式设计，支持桌面和移动端浏览器
 - **桌面客户端** - Tauri 应用，打开 https://aimo.plus，支持 macOS、Windows、Linux
-- **移动应用** - Android APK 支持，iOS 待上架
+- **移动应用** - Android APK、[鸿蒙原生客户端源码](./apps/harmony/README.md)（鸿蒙 7 手机及折叠屏，开发中），iOS 待上架
 - **浏览器扩展** - 快速收藏网页内容（开发中）
 
 ### 🎨 个性化

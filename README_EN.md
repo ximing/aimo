@@ -54,7 +54,7 @@ One card, one thought. AI is a first-class capability, not a bolted-on button.
 
 - **Web App** - Responsive design for desktop and mobile browsers
 - **Desktop Client** - Tauri app that opens https://aimo.plus, for macOS, Windows, and Linux
-- **Mobile App** - Android APK support, iOS pending release
+- **Mobile App** - Android APK, [native HarmonyOS client](./apps/harmony/README.md) in development for HarmonyOS 7 phones and foldables, iOS pending release
 - **Browser Extension** - Quick web content saving (in development)
 
 ### 🎨 Personalization
