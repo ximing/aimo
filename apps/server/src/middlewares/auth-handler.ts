@@ -26,6 +26,7 @@ const AUTH_EXCLUDED_EXACT = new Set([
   '/api/v1/auth/oidc/status',
   '/api/v1/auth/oidc/start',
   '/api/v1/auth/oidc/callback',
+  '/api/v1/auth/oidc/mobile-exchange',
 ]);
 
 /**

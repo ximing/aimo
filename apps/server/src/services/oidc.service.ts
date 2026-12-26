@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { mobileChallenge, mobileFailure, mobileReturn } from '../auth/oidc-mobile.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 import {
@@ -62,6 +63,7 @@ type Discovery = {
 };
 
 type Tx = {
+  mobile?: string;
   state: string;
   nonce: string;
   verifier: string;
@@ -69,6 +71,11 @@ type Tx = {
   returnTo: string;
   iat: number;
 };
+
+// Bind the app challenge to the nonce validated against the ID token.
+function loginNonce(tx: Tx): string {
+  return tx.mobile ? createHash('sha256').update(tx.nonce + ':' + tx.mobile).digest('base64url') : tx.nonce;
+}
 
 export class OidcProvisionError extends Error {
   constructor(
@@ -167,6 +174,7 @@ export class OidcService {
       return this.failure(mode, 'OIDC_UNAVAILABLE');
     }
     const tx: Tx = {
+      mobile: mode === 'login' ? mobileChallenge(request.query) : undefined,
       state: randomBytes(32).toString('base64url'),
       nonce: randomBytes(32).toString('base64url'),
       verifier: randomBytes(32).toString('base64url'),
@@ -189,7 +197,7 @@ export class OidcService {
     const query = request.query as { code?: string; state?: string; error?: string };
     const fail = (code: OidcErrorCode) => {
       this.logEnd(cfg, { oidcError: code, mode });
-      return this.failure(mode, code);
+      return tx?.mobile ? mobileFailure : this.failure(mode, code);
     };
     if (!tx) return fail('OIDC_STATE');
     if (query.error) return fail('OIDC_DENIED');
@@ -227,7 +235,7 @@ export class OidcService {
       aud: id.payload.aud,
       clientId: cfg.clientId,
       nonce: id.payload.nonce,
-      expectedNonce: tx.nonce,
+      expectedNonce: loginNonce(tx),
       sub: id.payload.sub,
       accessSub: sub,
     });
@@ -244,6 +252,7 @@ export class OidcService {
     const logged = await this.loginIdentity(cfg, sub, id.payload);
     if ('error' in logged) return fail(logged.error);
     this.logEnd(cfg, { oidcError: null, mode, jit: logged.jit });
+    if (tx.mobile) return mobileReturn(tx.mobile, logged.user.uid);
     return this.finish(response, logged.user, tx.returnTo);
   }
 
@@ -392,6 +401,8 @@ export class OidcService {
     try {
       const tx = JSON.parse(raw) as Tx;
       if (tx.mode !== 'login' && tx.mode !== 'bind') return null;
+      if (tx.mobile !== undefined && (tx.mode !== 'login' || typeof tx.mobile !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(tx.mobile))) return null;
       if (!tx.state || !tx.nonce || !tx.verifier || typeof tx.iat !== 'number') return null;
       if (Date.now() / 1000 - tx.iat > COOKIE_TTL_SECONDS) return null;
       return tx;
@@ -685,7 +696,7 @@ export class OidcService {
     url.searchParams.set('redirect_uri', cfg.redirectUri);
     url.searchParams.set('scope', cfg.scopes);
     url.searchParams.set('state', tx.state);
-    url.searchParams.set('nonce', tx.nonce);
+    url.searchParams.set('nonce', loginNonce(tx));
     url.searchParams.set('code_challenge', codeChallengeS256(tx.verifier));
     url.searchParams.set('code_challenge_method', 'S256');
     return url.toString();
