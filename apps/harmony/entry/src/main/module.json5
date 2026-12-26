@@ -16,7 +16,7 @@
       "startWindowIcon": "$media:logo",
       "startWindowBackground": "$color:window",
       "exported": true,
-      "orientation": "auto_rotation",
+      "orientation": "auto_rotation_restricted",
       "launchType": "singleton",
       "skills": [
         { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "aimonotes", "host": "auth", "path": "callback" }] },

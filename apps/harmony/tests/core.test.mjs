@@ -209,3 +209,9 @@ test('mobile sign-in exchanges its proof without sending a stale session', async
   assert.equal(requests[0].headers.authorization,undefined)
   assert.ok(requests[0].url.endsWith('/api/v1/auth/oidc/mobile-exchange'))
 })
+
+test('entry ability respects the system rotation lock switch', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module
+  const ability = manifest.abilities.find(a => a.name === manifest.mainElement)
+  assert.equal(ability.orientation, 'auto_rotation_restricted')
+})
