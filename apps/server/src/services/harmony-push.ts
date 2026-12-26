@@ -12,6 +12,7 @@ interface HarmonyMessage {
   title: string;
   body: string;
   target: HuaweiPushTarget;
+  purpose?: 'review-due';
 }
 
 interface ServiceAccount {
@@ -58,18 +59,22 @@ export async function harmonyPushReady(): Promise<boolean> {
   }
 }
 
-export function harmonyMessageBody({ token, title, body, target }: HarmonyMessage) {
+export function harmonyMessageBody({ token, title, body, target, purpose }: HarmonyMessage) {
   const data =
     target.kind === 'memo' && /^[\w-]{1,191}$/.test(target.id)
       ? { aimoTarget: 'memo', aimoMemoId: target.id }
       : { aimoTarget: target.kind === 'review' ? 'review' : 'home' };
+  // Reserve WORK for scheduled review tasks. Do not put private note text on the lock screen.
+  const reviewDue = purpose === 'review-due' && data.aimoTarget === 'memo';
   // Keep even JSON-escaped text under Push Kit's 4096-byte payload ceiling.
   return {
     payload: {
       notification: {
-        category: 'WORK',
-        title: [...(title || 'Aimo')].slice(0, 64).join(''),
-        body: [...(body || '打开 Aimo 查看')].slice(0, 500).join(''),
+        category: reviewDue ? 'WORK' : 'MARKETING',
+        title: reviewDue ? '复习提醒' : [...(title || 'Aimo')].slice(0, 64).join(''),
+        body: reviewDue
+          ? '你有一条笔记到了复习时间，点击查看这条笔记。'
+          : [...(body || '打开 Aimo 查看')].slice(0, 500).join(''),
         clickAction: { actionType: 0, data },
       },
     },

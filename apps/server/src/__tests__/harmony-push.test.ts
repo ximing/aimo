@@ -81,7 +81,7 @@ it('sends V3 alerts with a valid short-lived PS256 JWT and native Want data', as
   expect(JSON.parse(String(init?.body))).toEqual({
     payload: {
       notification: {
-        category: 'WORK',
+        category: 'MARKETING',
         title: message.title,
         body: message.body,
         clickAction: { actionType: 0, data: { aimoTarget: 'memo', aimoMemoId: 'memo-1' } },
@@ -89,6 +89,20 @@ it('sends V3 alerts with a valid short-lived PS256 JWT and native Want data', as
     },
     target: { token: ['sample-device'] },
   });
+});
+
+it('reserves WORK and a private reminder template for scheduled reviews only', () => {
+  const due = harmonyMessageBody({ ...message, purpose: 'review-due' });
+  expect(due.payload.notification).toMatchObject({
+    category: 'WORK',
+    title: '复习提醒',
+    body: '你有一条笔记到了复习时间，点击查看这条笔记。',
+    clickAction: { data: { aimoMemoId: 'memo-1' } },
+  });
+  for (const title of ['测试推送', '今日笔记', '复习提醒']) {
+    const ordinary = harmonyMessageBody({ ...message, title, target: { kind: 'home' } });
+    expect(ordinary.payload.notification).toMatchObject({ category: 'MARKETING', title });
+  }
 });
 
 it('bounds escaped payload size and does not forward arbitrary route inputs', () => {
@@ -163,7 +177,13 @@ it('routes both devices independently and removes invalid HarmonyOS tokens only'
   });
   jest.mocked(fetch).mockResolvedValueOnce(Response.json({ code: '80300007' }));
   const service = new PushDeviceService();
-  expect(await service.deliver('u1', message)).toMatchObject({ sent: 1, failed: 1 });
+  expect(await service.deliver('u1', { ...message, purpose: 'review-due' })).toMatchObject({
+    sent: 1,
+    failed: 1,
+  });
+  expect(
+    JSON.parse(String(jest.mocked(fetch).mock.calls[0][1]?.body)).payload.notification.category
+  ).toBe('WORK');
   expect(dialect.sqlToQuery(select.mock.calls[0][0]).params).toEqual(['u1', 'huawei', 'harmonyos']);
   expect(sendHuaweiPush).toHaveBeenCalledWith({ ...message, token: 'android' });
   expect(JSON.parse(String(jest.mocked(fetch).mock.calls[0][1]?.body)).target.token).toEqual([

@@ -103,7 +103,7 @@ export class PushDeviceService {
    */
   async deliver(
     uid: string,
-    input: { title: string; body: string; target: HuaweiPushTarget }
+    input: { title: string; body: string; target: HuaweiPushTarget; purpose?: 'review-due' }
   ): Promise<HuaweiDeliveryResult> {
     const providers: PushProvider[] = [];
     if (huaweiPushConfigured()) providers.push('huawei');
@@ -124,13 +124,12 @@ export class PushDeviceService {
     let failed = 0;
     let error: string | undefined;
     for (const device of devices) {
-      const send = device.provider === 'harmonyos' ? sendHarmonyPush : sendHuaweiPush;
-      const result = await send({
-        token: device.token,
-        title: input.title,
-        body: input.body,
-        target: input.target,
-      });
+      const { title, body, target, purpose } = input;
+      const message = { token: device.token, title, body, target };
+      const result =
+        device.provider === 'harmonyos'
+          ? await sendHarmonyPush({ ...message, purpose })
+          : await sendHuaweiPush(message);
       if (result.ok) {
         sent += 1;
         continue;

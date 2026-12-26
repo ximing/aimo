@@ -4,7 +4,7 @@
 
 ## 开通推送
 
-1. 在 AppGallery Connect 创建与 [AppScope/app.json5](AppScope/app.json5) 包名一致的 HarmonyOS 应用，开通推送服务，用该应用对应的签名与 Profile 安装调试包。当前通知使用 `WORK` 分类，用于复习和个人提醒。根据业务类别确认自分类权益与每日频控。[接入准备](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-config-setting/) · [分类与权益](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/push-apply-right/)
+1. 在 AppGallery Connect 创建与 [AppScope/app.json5](AppScope/app.json5) 包名一致的 HarmonyOS 应用，开通推送服务，用该应用对应的签名与 Profile 安装调试包。仅到期复习任务使用 `WORK`，以固定文案提醒用户，点击后进入对应笔记。其他内容和规则测试使用 `MARKETING`，按普通通知频控。消息自分类权益需在鸿蒙应用下单独申请。[接入准备](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-config-setting/) · [分类与权益](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/push-apply-right/)
 2. 为同一项目创建可调用 Push Kit 的服务账号。将其 JSON 密钥文件以只读方式挂载到服务器，确保仅后端运行用户能够读取。保留华为文件中的 `key_id`、`sub_account` 与 `private_key`。文件不要放入 Git、镜像、HAP 或日志。更换密钥后重启服务可立即丢弃旧的内存缓存。[服务账号授权](https://developer.huawei.com/consumer/en/doc/doccenter-capabilities/push-jwt-token/)
 3. 在服务端运行环境提供下表两项变量。容器部署可以在私有 Compose 覆盖文件里为 `app` 添加 `environment` 与只读 `volumes`。仓库默认 Compose 不会自动挂载密钥，保留原有的 Android 配置即可。
 
