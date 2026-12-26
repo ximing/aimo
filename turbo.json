@@ -1,6 +1,7 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "globalEnv": ["NODE_ENV"],
+  "globalPassThroughEnv": ["HARMONY_PUSH_PROJECT_ID", "HARMONY_PUSH_SERVICE_ACCOUNT_FILE"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"]

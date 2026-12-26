@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { Service } from 'typedi';
 
 import { getDatabase } from '../db/connection.js';
@@ -9,6 +9,7 @@ import { OBJECT_TYPE } from '../models/constant/type.js';
 import { generateTypeId } from '../utils/id.js';
 import { logger } from '../utils/logger.js';
 
+import { harmonyPushConfigured, sendHarmonyPush } from './harmony-push.js';
 import { huaweiPushConfigured, sendHuaweiPush, type HuaweiPushTarget } from './huawei-push.js';
 
 import type { PushProvider } from '@aimo/dto';
@@ -88,22 +89,33 @@ export class PushDeviceService {
     }
   }
 
+  async unregisterHarmony(uid: string, id: string): Promise<void> {
+    await getDatabase()
+      .delete(pushDevices)
+      .where(
+        and(eq(pushDevices.uid, uid), eq(pushDevices.provider, 'harmonyos'), eq(pushDevices.id, id))
+      );
+  }
+
   /**
    * Send one notification to every Huawei device registered to this user.
    * Missing credentials or devices skip quietly. An invalid token is removed.
    */
   async deliver(
     uid: string,
-    input: { title: string; body: string; target: HuaweiPushTarget }
+    input: { title: string; body: string; target: HuaweiPushTarget; purpose?: 'review-due' }
   ): Promise<HuaweiDeliveryResult> {
-    if (!huaweiPushConfigured()) {
+    const providers: PushProvider[] = [];
+    if (huaweiPushConfigured()) providers.push('huawei');
+    if (harmonyPushConfigured()) providers.push('harmonyos');
+    if (providers.length === 0) {
       return { skipped: true, reason: 'unconfigured' };
     }
     const database = getDatabase();
     const devices = await database
       .select()
       .from(pushDevices)
-      .where(and(eq(pushDevices.uid, uid), eq(pushDevices.provider, 'huawei')));
+      .where(and(eq(pushDevices.uid, uid), inArray(pushDevices.provider, providers)));
     if (devices.length === 0) {
       return { skipped: true, reason: 'no-devices' };
     }
@@ -112,12 +124,12 @@ export class PushDeviceService {
     let failed = 0;
     let error: string | undefined;
     for (const device of devices) {
-      const result = await sendHuaweiPush({
-        token: device.token,
-        title: input.title,
-        body: input.body,
-        target: input.target,
-      });
+      const { title, body, target, purpose } = input;
+      const message = { token: device.token, title, body, target };
+      const result =
+        device.provider === 'harmonyos'
+          ? await sendHarmonyPush({ ...message, purpose })
+          : await sendHuaweiPush(message);
       if (result.ok) {
         sent += 1;
         continue;
@@ -126,12 +138,15 @@ export class PushDeviceService {
       error = result.error;
       logger.warn('huawei.push.device_fail', {
         uid,
+        provider: device.provider,
         deviceId: device.id,
         permanent: result.permanent,
         invalidToken: result.invalidToken,
       });
       if (result.invalidToken) {
-        await database.delete(pushDevices).where(eq(pushDevices.id, device.id));
+        await database
+          .delete(pushDevices)
+          .where(and(eq(pushDevices.uid, uid), eq(pushDevices.id, device.id)));
       }
     }
     return { skipped: false, sent, failed, error };

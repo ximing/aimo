@@ -302,6 +302,7 @@ export class SchedulerService {
           });
 
           const huawei = await this.pushDeviceService.deliver(userId, {
+            purpose: 'review-due',
             title: pushTitle,
             body: pushBody,
             target: { kind: 'memo', id: card.memoId },
