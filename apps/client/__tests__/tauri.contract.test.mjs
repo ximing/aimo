@@ -18,7 +18,9 @@ describe('Tauri desktop contract', () => {
   it('loads the hosted site in production and vite on 5173 in dev', () => {
     assert.equal(conf.identifier, 'com.aimo.app');
     assert.equal(conf.productName, 'AIMO');
-    assert.equal(conf.version, '0.9.13');
+    assert.match(conf.version, /^\d+\.\d+\.\d+$/);
+    assert.equal(conf.version, pkg.version);
+    assert.equal(cargo.match(/^version = "([^"]+)"$/m)?.[1], pkg.version);
     assert.equal(conf.build.devUrl, 'http://localhost:5173');
     assert.equal(conf.build.frontendDist, 'https://aimo.plus');
     assert.equal(conf.build.beforeBuildCommand, undefined);
