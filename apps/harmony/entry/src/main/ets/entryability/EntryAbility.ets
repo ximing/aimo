@@ -1,3 +1,4 @@
+import { callbackPrefix } from '../core/LoginAttempt'
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI'
 import { initAccount } from '../account/Preferences'
@@ -9,6 +10,10 @@ export default class EntryAbility extends UIAbility {
   private main?: window.Window
 
   private navigate(want: Want): void {
+    if (want.uri?.startsWith(callbackPrefix)) {
+      AppStorage.setOrCreate('oidc.return', want.uri)
+      return
+    }
     if (want.action === 'ohos.want.action.sendData') {
       receiveShare(want, this.context.cacheDir).catch(() => {})
       return

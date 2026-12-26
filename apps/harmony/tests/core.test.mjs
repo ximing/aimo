@@ -201,3 +201,11 @@ test('camera URIs and avatar paths upload a sandbox copy with the correct fields
   assert.deepEqual(copied, [[12, '/cache/aimo-upload-file'], [12, '/cache/aimo-upload-file']])
   assert.deepEqual(deleted, ['/cache/aimo-upload-file','/cache/aimo-upload-file'])
 })
+
+test('mobile sign-in exchanges its proof without sending a stale session', async () => {
+  const {client, requests} = setup()
+  await client.signIn('fixture')
+  await client.post('/auth/oidc/mobile-exchange',{ code:'12345678', verifier:'v' })
+  assert.equal(requests[0].headers.authorization,undefined)
+  assert.ok(requests[0].url.endsWith('/api/v1/auth/oidc/mobile-exchange'))
+})

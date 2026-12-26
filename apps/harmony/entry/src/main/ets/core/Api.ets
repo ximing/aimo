@@ -155,7 +155,7 @@ class Client {
 
   private async send<T>(path: string, method: rcp.HttpMethod, body?: Object, form?: rcp.MultipartForm): Promise<T> {
     const generation = this.generation
-    const auth = path === '/auth/login' || path === '/auth/register'
+    const auth = path === '/auth/oidc/mobile-exchange' || path === '/auth/login' || path === '/auth/register'
     if (!auth && !this.token) throw new Error('请先登录')
     const headers: rcp.RequestHeaders = { 'accept': 'application/json' }
     if (!auth) headers['authorization'] = 'Bearer ' + this.token

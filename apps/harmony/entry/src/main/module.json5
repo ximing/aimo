@@ -18,7 +18,9 @@
       "exported": true,
       "orientation": "auto_rotation",
       "launchType": "singleton",
-      "skills": [{
+      "skills": [
+        { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "aimonotes", "host": "auth", "path": "callback" }] },
+      {
         "entities": ["entity.system.home"],
         "actions": ["ohos.want.action.home"]
       }, {
