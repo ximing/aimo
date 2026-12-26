@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "widget_name", "value": "每日回顾与速记" },
+    { "name": "widget_desc", "value": "一键写笔记，查看每日推荐和往年今日。桌面仅显示数量，打开 Aimo 后刷新。" }
+  ]
+}

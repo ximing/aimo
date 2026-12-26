@@ -1,9 +1,10 @@
 import type { Attachment, Memo } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
 
-export const MAX_FILES = 9;
+// Per selection only. Existing notes and repeated picks may exceed this number.
+export const PICK_BATCH = 9;
 
-// Files from the picker are read-only. Only temporary microphone files belong to this editor.
+// Only files copied or recorded by the editor may be deleted from local storage.
 export class DraftFile {
   readonly key: string;
   uri: string;
@@ -82,9 +83,6 @@ export function checkDraft(draft: EditorValues): void {
   const url = draft.source.trim();
   if (url.length > 500 || (url && !/^https?:\/\/[^\s/?#]+([/?#][^\s]*)?$/i.test(url))) {
     throw new Error('来源应为有效的 http 或 https 链接，最长 500 字符');
-  }
-  if (draft.files.length > MAX_FILES) {
-    throw new Error('一篇笔记最多可添加 9 个附件');
   }
 }
 

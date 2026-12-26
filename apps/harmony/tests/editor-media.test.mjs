@@ -18,6 +18,7 @@ const kitBindings = 'export const abilityAccessCtrl = {}, media = {}, fileIo = {
 const { VoiceCapture, discardRecording, abilityAccessCtrl, media, fileIo } = await import(moduleUrl(
   kitBindings + code('editor/EditorMedia')
     .replace(/^import .* from '@kit\..*$/gm, '')
+    .replace("import { storagePath } from './ImportFiles';", "const storagePath=(dir,name)=>dir+'/'+name;")
     .replace("'./EditorData'", "'" + data + "'")
 ))
 
@@ -56,14 +57,14 @@ function setup(granted = true) {
   })
   Object.assign(fileIo, {
     OpenMode: { CREATE: 1, READ_WRITE: 2 },
-    async open(path) { assert.match(path, /^\/cache\/voice-\d+\.m4a$/); events.push('open'); return { fd: 8 } },
+    async open(path) { assert.match(path, /^\/files\/voice-\d+\.m4a$/); events.push('open'); return { fd: 8 } },
     async close(handle) { assert.equal(handle.fd, 8); events.push('close') },
-    async unlink(path) { assert.match(path, /^\/cache\//); events.push('unlink') },
+    async unlink(path) { assert.match(path, /^\/files\//); events.push('unlink') },
   })
   return { recorder, events, callbacks }
 }
 
-const context = { cacheDir: '/cache' }
+const context = { filesDir: '/files' }
 const active = () => true
 const noop = () => {}
 
@@ -101,7 +102,7 @@ test('microphone interruption saves a paused clip and disposes the recorder', as
   assert.deepEqual(events.slice(-3), ['stop', 'release', 'close'])
 })
 
-test('failed microphone initialization releases the handle and deletes only own cache file', async () => {
+test('failed microphone initialization releases the handle and deletes only own recording', async () => {
   const { events, recorder } = setup()
   recorder.prepare = async () => { throw new Error('prepare failed') }
   await assert.rejects(new VoiceCapture().start(context, active, noop), /录音未能启动/)

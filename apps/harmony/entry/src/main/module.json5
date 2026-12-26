@@ -21,6 +21,28 @@
       "skills": [{
         "entities": ["entity.system.home"],
         "actions": ["ohos.want.action.home"]
+      }, {
+        "actions": ["ohos.want.action.sendData"],
+        "uris": [
+          { "scheme": "file", "utd": "general.text", "maxFileSupported": 1 },
+          { "scheme": "file", "utd": "general.hyperlink", "maxFileSupported": 1 },
+          { "scheme": "file", "utd": "general.image", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "general.video", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "general.audio", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "general.file", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "com.adobe.pdf", "maxFileSupported": 9 }
+        ]
+      }]
+    }],
+    "extensionAbilities": [{
+      "name": "AimoFormAbility",
+      "srcEntry": "./ets/widget/AimoFormAbility.ets",
+      "type": "form",
+      "label": "$string:widget_name",
+      "description": "$string:widget_desc",
+      "metadata": [{
+        "name": "ohos.extension.form",
+        "resource": "$profile:aimo_widget"
       }]
     }],
     "requestPermissions": [

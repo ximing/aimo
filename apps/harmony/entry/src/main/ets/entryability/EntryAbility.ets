@@ -2,15 +2,23 @@ import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI'
 import { initAccount } from '../account/Preferences'
 import { notificationIsReview, notificationMemoId, unwatchPushToken, watchPushToken } from '../account/Push'
+import { discardImports, receiveShare } from '../incoming/Inbox'
 import { Crease } from '../core/Layout'
 
 export default class EntryAbility extends UIAbility {
   private main?: window.Window
 
   private navigate(want: Want): void {
+    if (want.action === 'ohos.want.action.sendData') {
+      receiveShare(want, this.context.cacheDir).catch(() => {})
+      return
+    }
+    const target = want.parameters?.['aimoTarget']
     const id = notificationMemoId(want)
     if (id || notificationIsReview(want)) AppStorage.setOrCreate('openFromPush', id || '@review')
-    else if (want.parameters?.['aimoTarget'] === 'home') AppStorage.setOrCreate('openFromPush', '@home')
+    else if (target === 'home' || target === 'compose' || target === 'insights') {
+      AppStorage.setOrCreate('openFromPush', '@' + target)
+    }
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -62,6 +70,10 @@ export default class EntryAbility extends UIAbility {
     })
   }
 
+  onForeground(): void {
+    AppStorage.setOrCreate('workspaceActive', Date.now())
+  }
+
   onWindowStageDestroy(): void {
     try {
       if (display.isFoldable()) {
@@ -74,6 +86,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    discardImports()
     unwatchPushToken()
   }
 }

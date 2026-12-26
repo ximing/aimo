@@ -7,6 +7,10 @@ interface Envelope<T> {
   msg?: string
 }
 
+export class MissingResource extends Error {
+  constructor(message: string) { super(message) }
+}
+
 // The v1 controllers also return session errors in HTTP 200 envelopes.
 export function decode<T>(status: number, raw: string, expired: () => void): T {
   if (status === 401) {
@@ -26,6 +30,11 @@ export function decode<T>(status: number, raw: string, expired: () => void): T {
     expired()
     throw new Error('登录已过期，请重新登录')
   }
+  // Only the API's explicit resource-not-found code counts. A proxy or auth
+  // failure may also return HTTP 404 without establishing resource state.
+  if (value.code === 3 && (status === 200 || status === 404)) {
+    throw new MissingResource(value.msg || '资源不存在')
+  }
   if (value.code !== 0 || status < 200 || status >= 300) {
     throw new Error(value.msg || '请求失败，请稍后重试')
   }
@@ -43,5 +52,5 @@ export function errorText(err: Error): string {
 }
 
 export function validMemoId(value: string): boolean {
-  return /^[A-Za-z0-9_-]{1,191}$/.test(value)
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,191}$/.test(value)
 }

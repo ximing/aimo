@@ -1,17 +1,26 @@
 import { common } from '@kit.AbilityKit';
 import { Attachment, Memo, Tag } from '../core/Models';
-import { appendRecognized, checkDraft, DraftFile, EditorValues, MAX_FILES } from './EditorData';
+import { appendRecognized, checkDraft, DraftFile, EditorValues, PICK_BATCH } from './EditorData';
 import { discardRecording, pickFiles, VoiceCapture } from './EditorMedia';
 import { recognizeImage, saveDraft, transcribe } from './EditorRequests';
+import { copySelection, disposeImport, thumbnail } from './ImportFiles';
+import { DraftStore } from './DraftStore';
+import { droppable, dropFiles } from './FileDrop';
 import { Metadata } from './Metadata';
 
 export class EditorController {
+  save: () => void = () => {};
+  appendShare: (text: string, files: DraftFile[]) => boolean = () => false;
   back: () => void = () => {};
   background: () => void = () => {};
 }
 
 @Component
 export struct Editor {
+  uid: string = '';
+  recoverId: string = '';
+  initialShareText: string = '';
+  initialShareFiles: DraftFile[] = [];
   memo?: Memo;
   quote?: Memo;
   mode: string = 'text';
@@ -19,13 +28,13 @@ export struct Editor {
   onSaved: (memo: Memo) => void = () => {};
   onCancel: () => void = () => {};
 
-  @State private content: string = '';
-  @State private isPublic: boolean = false;
-  @State private source: string = '';
-  @State private categoryId: string = '';
-  @State private tags: string[] = [];
-  @State private relations: Memo[] = [];
-  @State private files: DraftFile[] = [];
+  @State @Watch('changed') private content: string = '';
+  @State @Watch('changed') private isPublic: boolean = false;
+  @State @Watch('changed') private source: string = '';
+  @State @Watch('changed') private categoryId: string = '';
+  @State @Watch('changed') private tags: string[] = [];
+  @State @Watch('changed') private relations: Memo[] = [];
+  @State @Watch('changed') private files: DraftFile[] = [];
   @State private error: string = '';
   @State private progress: string = '';
   @State private dirty: boolean = false;
@@ -35,6 +44,15 @@ export struct Editor {
   @State private recognizing: boolean = false;
   @State private creatingCategory: boolean = false;
 
+  @State private localState: string = '';
+  @State private dragging: boolean = false;
+  @State private conflict: boolean = false;
+  @State private loadFailed: boolean = false;
+  private store?: DraftStore;
+  private closing?: EditorValues;
+  private finalizing: boolean = false;
+  private timer: number = -1;
+  private tracking: boolean = false;
   private disposed: boolean = false;
   private confirming: boolean = false;
   private capture: VoiceCapture = new VoiceCapture();
@@ -56,32 +74,166 @@ export struct Editor {
       this.relations = [this.quote];
     }
     this.controller.back = () => this.requestExit();
-    this.controller.background = () => this.interruptVoice();
-    if (this.mode !== 'text') {
-      setTimeout(() => {
-        if (!this.disposed) {
-          this.useTool(this.mode);
+    this.controller.save = () => this.save();
+    this.controller.background = () => {
+      this.flush();
+      this.interruptVoice();
+    };
+    this.controller.appendShare = (text: string, files: DraftFile[]): boolean => this.accept(text, files);
+    let restored = false;
+    try {
+      this.store = new DraftStore(this.context().filesDir, this.uid, this.memo, this.recoverId);
+      const recovered = this.store.read(this.memo);
+      if (!recovered && !existing && this.recoverId) throw new Error('未找到可恢复的草稿');
+      if (recovered) {
+        const draft = recovered.values;
+        this.content = draft.content;
+        this.source = draft.source;
+        this.categoryId = draft.categoryId;
+        this.isPublic = draft.isPublic;
+        this.tags = draft.tags;
+        this.relations = draft.relations;
+        this.files = draft.files;
+        this.dirty = true;
+        this.localState = !existing && this.recoverId ? '已恢复为私密新笔记' : '已恢复本机草稿';
+        this.conflict = recovered.conflict;
+        if (recovered.missing) this.error = recovered.missing + ' 个本机附件缺失，请重新添加';
+        if (this.quote && !this.relations.some((memo: Memo) => memo.memoId === this.quote?.memoId)) {
+          this.relations = this.relations.concat([this.quote]);
         }
+        restored = true;
+      }
+    } catch {
+      this.loadFailed = true;
+      this.initialShareFiles.forEach((file: DraftFile) => disposeImport(file));
+      this.localState = '无法读取本机草稿，请返回重试';
+      return;
+    }
+    this.tracking = true;
+    if (this.quote) {
+      this.dirty = true;
+      this.flush();
+    }
+    if (this.initialShareText || this.initialShareFiles.length) {
+      if (restored) {
+        this.confirming = true;
+        setTimeout(() => this.confirmShare(), 0);
+      } else {
+        this.accept(this.initialShareText, this.initialShareFiles);
+      }
+    } else if (this.mode !== 'text') {
+      setTimeout(() => {
+        if (!this.disposed) this.useTool(this.mode);
       }, 0);
     }
   }
 
   aboutToDisappear(): void {
+    this.flush();
+    if (this.tracking && (this.recording || this.finalizing)) this.closing = this.values();
+    if (this.recording) this.stopVoice(this.tracking, false);
+    this.tracking = false;
     this.disposed = true;
     this.generation++;
     this.controller.back = () => {};
+    this.controller.save = () => {};
     this.controller.background = () => {};
+    this.controller.appendShare = () => false;
     clearInterval(this.clock);
-    if (this.recording) {
-      this.capture.finish(false);
+  }
+
+  private values(): EditorValues {
+    return {
+      content: this.content, source: this.source, isPublic: this.isPublic, categoryId: this.categoryId,
+      tags: this.tags, relations: this.relations, files: this.files
+    };
+  }
+
+  private changed(): void {
+    if (!this.tracking || this.disposed || this.saving || this.timer !== -1) return;
+    this.localState = '正在保存草稿…';
+    this.timer = setTimeout(() => this.flush(), 240);
+  }
+
+  private flush(): boolean {
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    if (!this.tracking || !this.dirty || this.saving) return true;
+    try {
+      if (!this.store) throw new Error('无法保存草稿');
+      this.store.write(this.values());
+      this.localState = '草稿已存到本机';
+      return true;
+    } catch {
+      this.localState = '草稿未保存，请检查本机空间';
+      return false;
     }
-    for (const file of this.files) {
-      discardRecording(file);
+  }
+
+  private clearLocal(): void {
+    if (!this.tracking) return;
+    this.tracking = false;
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    try {
+      if (this.store) this.store.clear(this.files);
+      else this.files.forEach((file: DraftFile) => disposeImport(file));
+    } catch {
+      try { this.getUIContext().getPromptAction().showToast({ message: '旧草稿清除失败' }); } catch {}
+    }
+  }
+
+  private accept(text: string, files: DraftFile[]): boolean {
+    if (this.disposed || this.busy() || this.confirming || !this.tracking) return false;
+    if (text) this.content += (this.content && !this.content.endsWith('\n') ? '\n' : '') + text;
+    if (files.length) this.files = this.files.concat(files);
+    this.dirty = true;
+    this.flush();
+    return true;
+  }
+
+  private async confirmShare(): Promise<void> {
+    let accepted = false;
+    try {
+      if (this.disposed) return;
+      const result = await this.getUIContext().getPromptAction().showDialog({
+        title: '已有一份本机草稿',
+        message: '是否把分享内容追加到这份草稿？选择仅恢复时，本次分享内容不会保留。',
+        buttons: [
+          { text: '仅恢复草稿', color: $r('app.color.muted') },
+          { text: '合并到草稿', color: $r('app.color.accent') }
+        ]
+      });
+      this.confirming = false;
+      if (result.index === 1) accepted = this.accept(this.initialShareText, this.initialShareFiles);
+    } catch {
+      // Keep the existing draft on dismissal.
+    } finally {
+      this.confirming = false;
+      if (!accepted) this.initialShareFiles.forEach((file: DraftFile) => disposeImport(file));
+    }
+  }
+
+  private async handleDrop(event: DragEvent): Promise<void> {
+    this.dragging = false;
+    if (this.busy() || this.disposed || this.confirming) {
+      this.error = '请等待当前操作结束再拖入文件';
+      return;
+    }
+    this.progress = '正在导入文件…';
+    try {
+      const files = await dropFiles(this.context().filesDir, event);
+      this.progress = '';
+      if (!this.accept('', files)) files.forEach((file: DraftFile) => disposeImport(file));
+    } catch (error) {
+      if (!this.disposed) this.error = (error as Error).message || '拖入失败，请改用文件选择器';
+    } finally {
+      if (!this.disposed) this.progress = '';
     }
   }
 
   private busy(): boolean {
-    return this.saving || this.creatingCategory || !!this.progress || this.recording;
+    return this.loadFailed || this.saving || this.creatingCategory || !!this.progress || this.recording;
   }
 
   private context(): common.UIAbilityContext {
@@ -92,21 +244,29 @@ export struct Editor {
     if (this.saving || this.creatingCategory || this.disposed || this.confirming) {
       return;
     }
-    if (!this.dirty && !this.busy()) {
+    if (this.loadFailed || (!this.dirty && !this.busy())) {
       this.onCancel();
       return;
     }
     this.confirming = true;
     try {
       const choice = await this.getUIContext().getPromptAction().showDialog({
-        title: '放弃这次编辑？',
-        message: '未保存的文字和录音将丢失。',
+        title: '退出编辑？',
+        message: '保留后可在本机继续编辑。正在录制的内容需先结束录音。',
         buttons: [
           { text: '继续编辑', color: $r('app.color.accent') },
+          { text: '保留草稿', color: $r('app.color.link') },
           { text: '放弃', color: $r('app.color.danger') }
         ]
       });
       if (!this.disposed && choice.index === 1) {
+        if (this.recording || this.starting) {
+          this.error = '请先结束录音';
+        } else if (this.flush()) {
+          this.onCancel();
+        }
+      } else if (!this.disposed && choice.index === 2) {
+        this.clearLocal();
         this.onCancel();
       }
     } catch {
@@ -120,25 +280,40 @@ export struct Editor {
     if (this.busy() || this.confirming || this.disposed) {
       return;
     }
-    const draft: EditorValues = {
-      content: this.content,
-      source: this.source,
-      isPublic: this.isPublic,
-      categoryId: this.categoryId,
-      tags: this.tags,
-      relations: this.relations,
-      files: this.files
-    };
+    if (this.conflict) {
+      this.confirming = true;
+      try {
+        const result = await this.getUIContext().getPromptAction().showDialog({
+          title: '原笔记已更新',
+          message: '恢复的草稿基于旧版本。继续保存会覆盖更新后的笔记。',
+          buttons: [
+            { text: '返回检查', color: $r('app.color.muted') },
+            { text: '继续保存', color: $r('app.color.accent') }
+          ]
+        });
+        if (this.disposed || result.index !== 1) return;
+      } catch {
+        return;
+      } finally {
+        this.confirming = false;
+      }
+    }
+    const draft = this.values();
+    this.flush();
     this.saving = true;
     this.error = '';
     try {
       checkDraft(draft);
-      const saved = await saveDraft(draft, this.memo, () => !this.disposed);
+      const saved = await saveDraft(draft, this.memo, () => !this.disposed, this.uid,
+        () => this.clearLocal(), this.store?.draftId);
       if (!this.disposed) {
+        this.clearLocal();
         this.onSaved(saved);
       }
     } catch (error) {
       if (!this.disposed) {
+        this.saving = false;
+        this.flush();
         this.error = (error as Error).message || '保存失败，内容已保留，请重试';
       }
     } finally {
@@ -150,11 +325,6 @@ export struct Editor {
 
   private async useTool(mode: string): Promise<void> {
     if (this.busy() || this.disposed) {
-      return;
-    }
-    const remaining = MAX_FILES - this.files.length;
-    if (remaining < 1) {
-      this.error = '一篇笔记最多可添加 9 个附件';
       return;
     }
     this.error = '';
@@ -181,17 +351,30 @@ export struct Editor {
         }
         source = choice.index === 0 ? 'scan' : 'ocr';
       }
-      const selected = await pickFiles(this.context(), source, remaining);
+      const selected = await pickFiles(this.context(), source, PICK_BATCH);
       if (this.disposed || !selected.length) {
         return;
       }
-      const added = selected.filter((file: DraftFile) => !this.files.some((old: DraftFile) => old.uri === file.uri));
+      this.progress = '正在保留本机附件…';
+      const dir = this.context().filesDir;
+      const copies = await Promise.all(selected.map((item: DraftFile) =>
+        copySelection(dir, item.uri, item.name, item.mime).catch((): undefined => undefined)));
+      const added: DraftFile[] = [];
+      for (const copy of copies) {
+        if (copy) added.push(copy);
+      }
+      if (this.disposed) {
+        added.forEach((file: DraftFile) => disposeImport(file));
+        return;
+      }
+      if (added.length !== selected.length) this.error = '部分附件无法读取，请检查授权和存储空间';
       if (added.length) {
         this.files = this.files.concat(added);
         this.dirty = true;
+        this.flush();
       }
       if (mode === 'ocr') {
-        const image = this.files.find((file: DraftFile) => file.uri === selected[0].uri);
+        const image = added[0];
         this.progress = '';
         if (image) {
           await this.recognize(image);
@@ -250,17 +433,28 @@ export struct Editor {
     this.recording = false;
     clearInterval(this.clock);
     this.progress = '正在结束录音…';
+    this.finalizing = true;
     const clip = await this.capture.finish(keep);
+    this.finalizing = false;
     if (this.disposed) {
-      if (clip) {
-        await discardRecording(clip);
+      if (!clip) return;
+      // A session expiry may destroy the view while the recorder is still finalizing.
+      // Keep the result with the original account unless the user explicitly discarded it.
+      if (this.closing && this.store) {
+        try {
+          this.closing.files = this.closing.files.concat([clip]);
+          this.store.write(this.closing);
+          return;
+        } catch {}
       }
+      await discardRecording(clip);
       return;
     }
     this.progress = '';
     if (clip) {
       this.files = this.files.concat([clip]);
       this.dirty = true;
+      this.flush();
       if (convert) {
         await this.recognize(clip);
       }
@@ -293,6 +487,7 @@ export struct Editor {
       if (active()) {
         this.progress = '';
         this.recognizing = false;
+        this.flush();
       }
     }
   }
@@ -300,7 +495,7 @@ export struct Editor {
   private removeFile(file: DraftFile): void {
     this.files = this.files.filter((entry: DraftFile) => entry.key !== file.key);
     this.dirty = true;
-    discardRecording(file);
+    if (this.flush()) disposeImport(file);
   }
 
   @Builder
@@ -368,7 +563,7 @@ export struct Editor {
   private attachmentRow(file: DraftFile) {
     Row({ space: 6 }) {
       if (file.mime.startsWith('image/')) {
-        Image(file.uri).width(46).height(46).objectFit(ImageFit.Cover).borderRadius(9)
+        Image(thumbnail(file)).width(46).height(46).objectFit(ImageFit.Cover).borderRadius(9)
       }
       Text(file.name).fontColor($r('app.color.ink')).fontSize(13).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -388,6 +583,12 @@ export struct Editor {
   build() {
     Column() {
       this.header()
+      if (this.dragging || this.localState || this.conflict) {
+        Text(this.dragging ? '松开即可添加文件' : this.conflict ? '原笔记已有更新，请核对草稿' : this.localState)
+          .fontSize(13).fontColor(this.dragging ? $r('app.color.link') :
+            this.conflict || this.loadFailed || this.localState.includes('未保存') ? $r('app.color.danger') : $r('app.color.muted'))
+          .width('100%').padding({ bottom: 8 })
+      }
       this.statusBar()
       Scroll() {
         Column({ space: 12 }) {
@@ -425,9 +626,13 @@ export struct Editor {
             creatingCategory: $creatingCategory
           }).enabled(!this.saving)
         }.width('100%').padding({ bottom: 24 })
-      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).enabled(!this.loadFailed)
     }.padding({ left: 14, right: 14 })
     .backgroundColor($r('app.color.paper'))
     .width('100%').height('100%')
+    .allowDrop(droppable)
+    .onDragEnter(() => { this.dragging = true; })
+    .onDragLeave(() => { this.dragging = false; })
+    .onDrop((event: DragEvent) => this.handleDrop(event))
   }
 }

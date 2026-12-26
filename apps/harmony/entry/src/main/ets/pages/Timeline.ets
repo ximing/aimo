@@ -1,5 +1,6 @@
-import { api } from '../core/Api'
-import { appendPage, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
+import { api, Unreachable } from '../core/Api'
+import { offline, PendingNote } from '../core/Offline'
+import { stamp, appendPage, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
 import { Memo, MemoFilter, MemoPage, Category, Attachment, Tag } from '../core/Models'
 import { errorText } from '../core/Protocol'
 import { MemoCard } from '../components/MemoCard'
@@ -16,6 +17,13 @@ export struct Timeline {
   @Prop filter: MemoFilter = new MemoFilter()
   @Prop @Watch('changed') revision: number = 0
   @Prop rail: boolean = false
+  onRefreshed?: () => void
+  onSynced?: () => void
+  @State private local: boolean = false
+  @State private outbox: PendingNote[] = []
+  @State private expanded: boolean = false
+  @State private syncing: boolean = false
+  private closed: boolean = false
   onOpen: (id: string) => void = () => {}
   onRoute: (mode: string) => void = () => {}
   onCreate: (mode: string) => void = () => {}
@@ -35,8 +43,11 @@ export struct Timeline {
   private current: string = ''
   private names: string[] = []
 
-  aboutToAppear(): void { this.changed() }
-  aboutToDisappear(): void { this.generation++ }
+  aboutToAppear(): void { this.closed = false; this.changed() }
+  aboutToDisappear(): void {
+    this.closed = true
+    this.generation++
+  }
 
   private changed(): void {
     const current = memoListPath(this.filter, 1)
@@ -46,7 +57,65 @@ export struct Timeline {
       this.current = current
       if (this.page > 0) this.scroll.scrollEdge(Edge.Top)
     }
+    this.outbox = offline.pending()
     this.load(true)
+  }
+
+  private toast(message: string): void {
+    try {
+      if (!this.closed) this.getUIContext().getPromptAction().showToast({ message: message })
+    } catch (_) {}
+  }
+
+  private async sync(note?: PendingNote): Promise<void> {
+    if (this.syncing || this.closed) return
+    this.syncing = true
+    try {
+      const count = note ? (await offline.confirm(note.key, note.state) ? 1 : 0) : await offline.sync()
+      if (this.closed) return
+      this.outbox = offline.pending()
+      if (!this.outbox.length) this.expanded = false
+      if (count) {
+        this.toast('已同步 ' + count + ' 条笔记')
+        this.onSynced?.()
+      } else if (note) {
+        this.toast('仍保存在本机，请检查网络或同步状态')
+      }
+    } catch (err) {
+      this.toast(errorText(err as Error))
+    } finally {
+      this.syncing = false
+    }
+  }
+
+  private resolve(note: PendingNote, remove: boolean): void {
+    if (!remove && note.state === 'waiting') {
+      this.sync(note)
+      return
+    }
+    const fork = note.state === 'conflict'
+    const label = remove ? '删除本机副本' : fork ? '另存为私密笔记' : '确认重试'
+    this.getUIContext().showAlertDialog({
+      title: label + '？',
+      message: remove ? '待同步内容和本地附件将永久移除。云端笔记不受影响。' :
+        fork ? '将本机修改另存为一条私密笔记，云端已有笔记不受影响。' :
+        '请先在云端核对这条笔记和附件。如果之前已保存，再次提交可能产生重复记录。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: label, action: () => {
+        if (this.closed || this.syncing) return
+        if (!remove) {
+          this.sync(note)
+          return
+        }
+        try {
+          offline.discard(note.key)
+          this.outbox = offline.pending()
+          if (this.outbox.length === 0) this.expanded = false
+        } catch (err) {
+          this.toast(errorText(err as Error))
+        }
+      } }
+    })
   }
 
   private async load(reset: boolean): Promise<void> {
@@ -69,13 +138,29 @@ export struct Timeline {
       }
       const result = await api.get<MemoPage>(memoListPath(this.filter, next, this.names))
       if (generation !== this.generation) return
+      this.local = false
+      offline.remember(result.items)
       this.items = appendPage(reset ? [] : this.items, result)
       this.page = next
       this.total = result.pagination?.total ?? result.total ?? this.items.length
       this.more = canLoad(result, next)
-      if (reset && this.refreshing) this.highlightId++
+      if (reset && this.refreshing) {
+        this.highlightId++
+        this.onRefreshed?.()
+      }
+      if (reset && this.outbox.some((entry: PendingNote) => entry.state === 'waiting')) this.sync()
     } catch (err) {
-      if (generation === this.generation) this.error = errorText(err as Error)
+      if (generation !== this.generation) return
+      if (err instanceof Unreachable) {
+        this.local = true
+        if (reset) {
+          this.items = offline.list(this.filter)
+          this.total = this.items.length
+        }
+        this.more = false
+      } else {
+        this.error = errorText(err as Error)
+      }
     } finally {
       if (generation === this.generation) {
         this.loading = false
@@ -94,6 +179,63 @@ export struct Timeline {
       MenuItem({ content: '复习卡片', startIcon: $r('app.media.ic_review') }).onClick(() => this.onRoute('reviews'))
       MenuItem({ content: '记录与回顾', startIcon: $r('app.media.ic_chart') }).onClick(() => this.onRoute('insights'))
       MenuItem({ content: '账户与设置', startIcon: $r('app.media.ic_person') }).onClick(() => this.onRoute('settings'))
+    }
+  }
+
+  @Builder
+  private pendingCard(note: PendingNote) {
+    Column({ space: 8 }) {
+      Text((note.original ? '修改笔记' : '新笔记') + ' · ' + stamp(note.created))
+        .fontSize(12).fontColor($r('app.color.muted'))
+      Text(note.values.content).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
+        .copyOption(CopyOptions.LocalDevice)
+      if (note.values.files.length) {
+        Text(note.values.files.length + ' 个附件').fontSize(13).fontColor($r('app.color.muted'))
+      }
+      Text(note.hint).fontSize(14)
+        .fontColor(note.state === 'waiting' ? $r('app.color.link') : $r('app.color.danger'))
+      Flex({ wrap: FlexWrap.Wrap }) {
+        Button(note.state === 'conflict' ? '另存私密笔记' : note.state === 'waiting' ? '同步' : '核对后重试')
+          .fontSize(14).backgroundColor($r('app.color.accent')).fontColor(Color.White)
+          .onClick(() => this.resolve(note, false))
+        if (note.original) {
+          Button('查看原笔记').fontSize(14).fontColor($r('app.color.link')).backgroundColor(Color.Transparent)
+            .onClick(() => this.onOpen(note.original!.memoId))
+        }
+        Button('移除').fontSize(14).fontColor($r('app.color.danger')).backgroundColor(Color.Transparent)
+          .onClick(() => this.resolve(note, true))
+      }.enabled(!this.syncing)
+    }.width('100%').alignItems(HorizontalAlign.Start).borderRadius(14).padding(14)
+      .backgroundColor($r('app.color.panel'))
+  }
+
+  @Builder
+  private localStatus() {
+    if (offline.warning()) {
+      Text(offline.warning()).fontSize(13).fontColor($r('app.color.danger')).padding(8)
+    }
+    if (this.local || this.outbox.length) {
+      Row({ space: 6 }) {
+        if (this.local) {
+          Text('离线 · 仅显示缓存').fontSize(13).fontColor($r('app.color.muted'))
+        }
+        if (this.outbox.length) {
+          Text((this.expanded ? '收起' : '待同步') + ' ' + this.outbox.length)
+            .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.link')).padding(6)
+            .onClick(() => { this.expanded = !this.expanded; this.scroll.scrollEdge(Edge.Top) })
+        }
+        Blank()
+        if (this.syncing || this.loading) {
+          LoadingProgress().width(20).height(20).color($r('app.color.accent'))
+        } else {
+          Button(this.local ? '重新连接' : '同步').fontSize(13).height(32)
+            .fontColor($r('app.color.link')).backgroundColor($r('app.color.panel'))
+            .onClick(() => {
+              this.expanded = this.outbox.length > 0
+              this.load(true)
+            })
+        }
+      }.width('100%').padding({ left: 16, right: 12, bottom: 6 })
     }
   }
 
@@ -161,6 +303,8 @@ export struct Timeline {
         Text(this.error).fontColor($r('app.color.danger')).fontSize(14)
         Button('重试').backgroundColor($r('app.color.tint')).fontColor($r('app.color.link'))
           .onClick(() => this.load(!this.items.length || this.page === 0))
+      } else if (this.local && !this.items.length) {
+        Text('本机尚无匹配的缓存笔记，可离线记录新笔记').fontSize(14).fontColor($r('app.color.muted'))
       } else if (!this.items.length) {
         Text(filterLabel(this.filter) ? '没有符合条件的笔记' : '写下第一条笔记')
           .fontSize(17).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
@@ -178,10 +322,16 @@ export struct Timeline {
   build() {
     Column() {
       this.header()
+      this.localStatus()
       Stack({ alignContent: Alignment.BottomEnd }) {
         Refresh({ refreshing: $$this.refreshing }) {
           List({ space: 10, scroller: this.scroll }) {
-            if (!filterLabel(this.filter)) {
+            if (this.expanded) {
+              ForEach(this.outbox, (note: PendingNote) => {
+                ListItem() { this.pendingCard(note) }
+              }, (note: PendingNote) => note.key + note.state + note.hint)
+            }
+            if (!this.local && !filterLabel(this.filter)) {
               ListItem() {
                 Column() {
                   ForEach([this.highlightId], (id: number) => {

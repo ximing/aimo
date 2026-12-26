@@ -1,5 +1,8 @@
 import { common } from '@kit.AbilityKit'
-import { api } from '../core/Api'
+import { api, Unreachable } from '../core/Api'
+import { offline } from '../core/Offline'
+import { clearWidgets } from '../widget/WidgetSync'
+import { discardImports } from '../incoming/Inbox'
 import { User } from '../core/Models'
 import { errorText } from '../core/Protocol'
 import { expirePush, removePush, syncPush } from '../account/Push'
@@ -19,7 +22,7 @@ struct Index {
 
   aboutToAppear(): void {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
-    api.init(ctx.cacheDir, () => this.logout(true))
+    api.init(ctx.cacheDir, () => this.logout(true), ctx.filesDir)
     this.restore()
   }
 
@@ -37,6 +40,10 @@ struct Index {
     try { this.getUIContext().getPromptAction().showToast({ message: message }) } catch (_) {}
   }
 
+  private context(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext
+  }
+
   private async restore(): Promise<void> {
     const generation = ++this.generation
     this.loading = true
@@ -46,16 +53,27 @@ struct Index {
         const profile = await api.get<User>('/user/info')
         if (!profile?.uid) throw new Error('账户信息不完整')
         if (generation === this.generation) this.enter(profile)
+      } else if (generation === this.generation) {
+        await clearWidgets(this.context())
       }
     } catch (err) {
-      if (generation === this.generation) this.failure = errorText(err as Error)
+      if (generation !== this.generation) return
+      const previous = api.restoredUser()
+      if (err instanceof Unreachable && previous) {
+        this.enter(previous, true)
+      } else {
+        this.failure = errorText(err as Error)
+      }
     } finally {
       if (generation === this.generation) this.loading = false
     }
   }
 
-  private enter(user: User): void {
+  private enter(user: User, disconnected: boolean = false): void {
+    offline.open(this.context().filesDir, user.uid)
     this.user = user
+    if (disconnected) return
+    api.bindProfile(user).catch(() => this.toast('无法保存离线登录信息'))
     syncPush(user.uid).catch(() => {})
   }
 
@@ -75,8 +93,12 @@ struct Index {
     this.failure = ''
     this.loading = true
     this.user = undefined
+    offline.close()
+    discardImports()
     AppStorage.setOrCreate('openFromPush', '')
     try {
+      api.blockRestore()
+      await clearWidgets(this.context())
       if (expired) {
         expirePush()
         this.toast('登录已过期，请重新登录')

@@ -1,0 +1,291 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { stripTypeScriptTypes } from 'node:module'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const source = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
+const url = s => 'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(s)).toString('base64')
+const platform = url([
+  "import * as fs from 'node:fs'",
+  "import {randomUUID} from 'node:crypto'",
+  'export const util={generateRandomUUID:randomUUID, TextEncoder:class { encodeInto(text){return new TextEncoder().encode(text)} }}',
+  'export const receipts = new Set()',
+  'export const offline = {accepted:id => receipts.has(id)}',
+  'export const fileUri={FileUri:class { constructor(uri){ this.name=uri.split("/").at(-1) } }}',
+  'export const fakeFiles = new Map()',
+  'export const io = { ...fs, accessSync:fs.existsSync, listFileSync:fs.readdirSync,',
+  ' OpenMode:{CREATE:64, WRITE_ONLY:1, READ_ONLY:0},',
+  ' readTextSync:p=>fs.readFileSync(p,"utf8"), mkdirSync:p=>fs.mkdirSync(p,{recursive:true}),',
+  ' openSync:(p,mode)=>({fd:fs.openSync(fakeFiles.get(p) || p,mode ? "w":"r")}),',
+  ' closeSync:file=>fs.closeSync(file.fd), statSync:fd=>fs.fstatSync(fd),',
+  ' copyFile:async (fd,to)=>fs.writeFileSync(to,fs.readFileSync(fd)),',
+  ' writeSync:(fd,data)=>fs.writeSync(fd,Buffer.from(data)) }',
+].join('\n'))
+const { io, fakeFiles, receipts } = await import(platform)
+const data = url(source('editor/EditorData').replace("'../core/Protocol'", "'" + url(source('core/Protocol')) + "'"))
+function prepare(name) {
+  return source('editor/' + name)
+    .replace(/^import .* from '@kit\..*$/gm,'')
+    .replace("import { Attachment, Memo } from '../core/Models';",'')
+    .replace("'../core/Offline'", "'" + platform + "'")
+    .replace("'./EditorData'", "'" + data + "'")
+    .replace(/^/, 'import { io as fs, fileUri, util } from "' + platform + '";\n')
+}
+const fileCode = url(prepare('ImportFiles'))
+const { externalFile, storagePath, importFile, disposeImport } = await import(fileCode)
+const storeCode = url(prepare('DraftStore').replace("'./ImportFiles'", "'" + fileCode + "'"))
+const { DraftStore, latestDraft } = await import(storeCode)
+const { DraftFile, memoWrite } = await import(data)
+const drop = prepare('FileDrop').replace("'./ImportFiles'", "'" + fileCode + "'")
+const { dropFiles } = await import(url('const uniformTypeDescriptor={UniformDataType:{FILE_URI:"uri",FILE:"file",IMAGE:"image"}};\n' + drop))
+const form = () => ({content:'草稿 · 一二三 🐾',files:[],source:'',tags:['随笔'],isPublic:false,categoryId:'inbox',relations:[]})
+function folder(t) {
+  const dir = mkdtempSync(join(tmpdir(),'aimo-draft-test-'))
+  t.after(() => rmSync(dir, {recursive:true,force:true}))
+  return dir
+}
+
+test('account and memo IDs are isolated, restoring drafts including uploaded attachments and tags', t => {
+  const path = folder(t)
+  const orig = {memoId:'../../abc',updatedAt:1,attachments:[{attachmentId:'a',url:'https://example.test/file',type:'image/jpeg',filename:'f.jpg'}]}
+  const values = form()
+  assert.equal(latestDraft(path, ''),undefined)
+  new DraftStore(path,'../a').write(values)
+  assert.equal(latestDraft(path,'../a'),'')
+  assert.equal(latestDraft(path,'b'),undefined)
+  assert.equal(new DraftStore(path,'../a',orig).read(orig),undefined)
+  const edited = {...values, content:'修改',files:[DraftFile.existing(orig.attachments[0])]}
+  new DraftStore(path,'../a',orig).write(edited)
+  const resumed = new DraftStore(path,'../a',{...orig,updatedAt:2}).read(orig)
+  assert.equal(resumed.values.files[0].id,'a')
+  assert.equal(resumed.values.content,'修改')
+  assert.equal(resumed.conflict,true)
+  assert.deepEqual(new DraftStore(path,'../a').read().values,values)
+  new DraftStore(path,'../a').clear([])
+  assert.equal(latestDraft(path,'../a'),orig.memoId)
+  new DraftStore(path,'../a',orig).clear([])
+  assert.equal(latestDraft(path,'../a'),undefined)
+})
+
+test('local recordings and imported files survive recreation and are cleaned on removal or discard', async t => {
+  const path = folder(t)
+  const saved = new DraftStore(path,'user')
+  const audio = new DraftFile(storagePath(path,'record.m4a'),'record.m4a','audio/mp4','',true)
+  audio.taskId='pending-task'
+  writeFileSync(audio.uri,'recording')
+  const external = join(path,'original.txt')
+  const uri = 'file://docs/storage/Users/currentUser/Download/sample.txt'
+  fakeFiles.set(uri,external)
+  writeFileSync(external,'keep')
+  const file = await importFile(path,uri)
+  saved.write({...form(),files:[audio,file]})
+  const restored = new DraftStore(path,'user')
+  const state = restored.read()
+  assert.equal(saved.draftId,restored.draftId)
+  assert.notEqual(saved.draftId,new DraftStore(path,'user').draftId)
+  assert.equal(state.values.files[0].taskId,'pending-task')
+  assert.equal(readFileSync(state.values.files[1].uri,'utf8'),'keep')
+  restored.write({...state.values,files:[file]})
+  assert.equal(existsSync(audio.uri),false)
+  restored.clear([file])
+  assert.equal(existsSync(file.uri),false)
+  assert.equal(existsSync(external),true)
+})
+
+test('failed atomic replacement preserves the last durable version, reports missing files', t => {
+  const path = folder(t)
+  const saved = new DraftStore(path,'user')
+  const lost = new DraftFile(storagePath(path,'lost.png'),'lost.png','image/png','',true)
+  saved.write({...form(),files:[lost]})
+  const rename = io.renameSync
+  try {
+    io.renameSync=()=>{throw new Error('full')}
+    assert.throws(()=>saved.write({...form(),content:'not committed'}),/失败/)
+  } finally { io.renameSync=rename }
+  const restored = new DraftStore(path,'user').read()
+  assert.equal(restored.missing,1)
+  assert.equal(restored.values.content,form().content)
+  assert.deepEqual(readdirSync(join(path,'aimo-drafts-user')),['m-.json'])
+})
+
+test('external inputs cannot provide private paths, traverse folders, or remove originals', async t => {
+  const path = folder(t)
+  const original = join(path,'original')
+  writeFileSync(original,'safe')
+  for (const uri of [original, 'file:///data/storage/el2/private', 'file://plus.aimo.notes/files/a',
+    'file://other.app/data/storage/el2/base/files/private','file://docs/storage/Users/%2e%2e/a',
+    'file://docs/storage/Users/%252E%252E/a','file://docs/data/storage/base/files/a','https://example.test/a',
+    'file://plus.aimo.notes@docs/storage/Users/Download/a']) {
+    await assert.rejects(importFile(path,uri),/来源/)
+  }
+  assert.equal(externalFile('file://media/Photo/9/test.png'),true)
+  disposeImport(new DraftFile(original,'source','text/plain'))
+  assert.equal(existsSync(original),true)
+})
+
+test('file drops deduplicate URIs, reject oversized batches and roll back partial copies', async t => {
+  const path=folder(t)
+  const doc='file://docs/storage/Users/currentUser/Download/a.txt'
+  const image='file://media/Photo/1/foo.jpeg'
+  const src=join(path,'original')
+  writeFileSync(src,'data')
+  fakeFiles.set(doc,src)
+  fakeFiles.set(image,src)
+  const record=uri=>({getTypes:()=>['uri'],getEntry:()=>({oriUri:uri})})
+  const event=records=>({getData:()=>({getRecords:()=>records})})
+  await assert.rejects(dropFiles(path,event(Array(10).fill(record(doc)))),/分次/)
+  await assert.rejects(dropFiles(path,event([record(doc),record('file:///private')])),/无法读取/)
+  assert.deepEqual(readdirSync(path),['original'])
+  const files=await dropFiles(path,event([record(doc),record(doc),{getTypes:()=>[],getType:()=>'image',imageUri:image}]))
+  assert.deepEqual(files.map(f=>f.name),['a.txt','foo.jpeg'])
+  assert.equal(files.every(f=>f.owned && existsSync(f.uri)),true)
+  const previous=Array.from({length:13},(_,i)=>new DraftFile('','f','video/mp4','id-'+i))
+  assert.equal(memoWrite({...form(),files:previous}).attachments.length,13)
+})
+
+test('handoff interrupted by process death never recovers a queued or delivered note twice', t => {
+  const dir = folder(t)
+  for (const viaList of [true,false]) {
+    const first = new DraftStore(dir,'a')
+    const file = new DraftFile(storagePath(dir,'copy.pdf'),'copy.pdf','application/pdf','',true)
+    writeFileSync(file.uri,'private copy')
+    first.write({...form(),files:[file]})
+    receipts.add(first.draftId)
+    if (viaList) assert.equal(latestDraft(dir,'a'),undefined)
+    assert.equal(new DraftStore(dir,'a').read(),undefined)
+    assert.equal(existsSync(file.uri),false)
+    receipts.delete(first.draftId)
+    assert.equal(latestDraft(dir,'a'),undefined)
+  }
+})
+
+test('a deleted source memo can be recovered privately without replacing a separate new draft', t => {
+  const dir = folder(t)
+  const memo = {memoId:'id',updatedAt:3}
+  new DraftStore(dir,'a').write(form())
+  new DraftStore(dir,'a',memo).write({...form(),isPublic:true,content:'原笔记的草稿'})
+  const recovery = new DraftStore(dir,'a',undefined,memo.memoId)
+  const state = recovery.read()
+  assert.equal(state.values.isPublic,false)
+  assert.equal(state.values.content,'原笔记的草稿')
+  assert.equal(state.conflict,false)
+  recovery.clear([])
+  assert.equal(new DraftStore(dir,'a',memo).read(memo),undefined)
+  assert.deepEqual(new DraftStore(dir,'a').read().values,form())
+})
+
+// Exercise lifecycle/controller methods with the UI builder removed; ArkUI is compiled separately.
+const sourceEditor = source('editor/Editor').split('  @Builder')[0]
+  .replace(/^import .*$/gm, '')
+  .replace('@Component', '')
+  .replace('export struct Editor', 'export class Editor')
+  .replace(/@State (?:@Watch\('changed'\) )?/g, '')
+const {Editor, mock} = await import(url([
+  'import {DraftStore} from "' + storeCode + '"',
+  'import {disposeImport} from "' + fileCode + '"',
+  'import {DraftFile,checkDraft} from "' + data + '"',
+  'export const mock={}',
+  'function saveDraft(...args){ return mock.save(...args) }',
+  'const discardRecording=disposeImport',
+  'class VoiceCapture {}',
+  'const $r=value=>value',
+  sourceEditor + '}',
+].join('\n')))
+
+function editor(dir,props={},choice=0){
+  const instance = Object.assign(new Editor(),{uid:'user'},props)
+  instance.getUIContext = () => ({
+    getHostContext:()=>({filesDir:dir}),
+    getPromptAction:()=>({showDialog:async()=>({index:choice})}),
+  })
+  instance.aboutToAppear()
+  return instance
+}
+
+test('sharing into a recovered draft requires confirmation; active editors accept explicit appends', async t => {
+  const dir=folder(t)
+  const existing=new DraftStore(dir,'user')
+  existing.write(form())
+  const file = new DraftFile(storagePath(dir,'incoming.pdf'),'incoming.pdf','application/pdf','',true)
+  writeFileSync(file.uri,'private')
+  const reject=editor(dir,{initialShareText:'ignore',initialShareFiles:[file]})
+  assert.equal(reject.content,form().content)
+  assert.equal(reject.controller.appendShare('while confirming',[]),false)
+  await new Promise(resolve=>setTimeout(resolve,10))
+  assert.equal(existsSync(file.uri),false)
+  assert.equal(reject.content,form().content)
+  reject.aboutToDisappear()
+  const accept=editor(dir,{initialShareText:'confirmed'},1)
+  await new Promise(resolve=>setTimeout(resolve,10))
+  assert.equal(accept.controller.appendShare('next',[]),true)
+  assert.equal(existing.read().values.content,form().content+'\nconfirmed\nnext')
+  accept.aboutToDisappear()
+  assert.equal(accept.controller.appendShare('after closing',[]),false)
+})
+
+test('shortcut save transfers ownership at queue commit; backgrounding cannot recreate the draft', async t => {
+  const dir=folder(t)
+  const subject=editor(dir,{initialShareText:'shortcut'})
+  const previous=new DraftStore(dir,'user')
+  previous.read()
+  let count=0
+  mock.save=async (values,original,active,uid,onQueued,id)=>{
+    assert.equal(id,previous.draftId)
+    assert.equal(uid,'user')
+    count++
+    onQueued()
+    subject.controller.background()
+    return {pending:true}
+  }
+  const saving=subject.controller.save()
+  subject.controller.save()
+  await saving
+  assert.equal(count,1)
+  subject.aboutToDisappear()
+  assert.equal(latestDraft(dir,'user'),undefined)
+})
+
+test('continuous input is throttled and flushed immediately in background; discard is durable', async t => {
+  const dir=folder(t)
+  const subject=editor(dir,{},2)
+  subject.content='input'
+  subject.dirty=true
+  subject.changed()
+  const timer=subject.timer
+  subject.content='input…'
+  subject.changed()
+  assert.equal(subject.timer,timer)
+  subject.controller.background()
+  assert.equal(new DraftStore(dir,'user').read().values.content,'input…')
+  await subject.controller.back()
+  subject.aboutToDisappear()
+  assert.equal(latestDraft(dir,'user'),undefined)
+})
+
+test('read errors never replace an existing draft with an incoming share or quote', t => {
+  const dir=folder(t)
+  new DraftStore(dir,'user').write(form())
+  const path=join(dir,'aimo-drafts-user','m-.json')
+  writeFileSync(path,'unreadable')
+  const subject=editor(dir,{initialShareText:'new',quote:{memoId:'a'}})
+  assert.equal(subject.loadFailed,true)
+  assert.equal(subject.controller.appendShare('new',[]),false)
+  subject.controller.background()
+  subject.aboutToDisappear()
+  assert.equal(readFileSync(path,'utf8'),'unreadable')
+})
+
+test('a foreground recorder completing after session expiry persists under its original UID', async t => {
+  const dir=folder(t)
+  const subject=editor(dir)
+  const audio=new DraftFile(storagePath(dir,'voice.m4a'),'voice.m4a','audio/mp4','',true)
+  writeFileSync(audio.uri,'audio')
+  subject.capture.finish=async keep=>keep?audio:undefined
+  subject.recording=true
+  subject.aboutToDisappear()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(new DraftStore(dir,'user').read().values.files[0].uri,audio.uri)
+  assert.equal(latestDraft(dir,'another'),undefined)
+})

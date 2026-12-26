@@ -3,6 +3,7 @@ import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { storagePath } from './ImportFiles';
 import { DraftFile, fileFromPicker } from './EditorData';
 
 function selectedFile(uri: string, fallback: string): DraftFile {
@@ -83,7 +84,7 @@ export class VoiceCapture {
       throw new Error('已取消录音');
     }
     const name = 'voice-' + Date.now() + '.m4a';
-    const path = context.cacheDir + '/' + name;
+    const path = storagePath(context.filesDir, name);
     this.clip = new DraftFile(path, name, 'audio/mp4', '', true);
     try {
       this.handle = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);

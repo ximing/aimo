@@ -1,7 +1,8 @@
 import { common } from '@kit.AbilityKit'
 import { systemShare } from '@kit.ShareKit'
 import { uniformTypeDescriptor } from '@kit.ArkData'
-import { api } from '../core/Api'
+import { api, Unreachable } from '../core/Api'
+import { offline } from '../core/Offline'
 import { Memo, MemoPage, Category, Attachment, Tag } from '../core/Models'
 import { errorText, mediaUrl } from '../core/Protocol'
 import { appendPage, briefSize, canLoad, stamp } from '../core/Feed'
@@ -49,7 +50,13 @@ struct Links {
           Column({ space: 6 }) {
             Text(item.content).fontSize(15).lineHeight(23).fontColor($r('app.color.ink')).maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(stamp(item.createdAt)).fontSize(12).fontColor($r('app.color.muted'))
+            Row({ space: 10 }) {
+              Text(stamp(item.createdAt)).fontSize(12).fontColor($r('app.color.muted'))
+              if (item.relevanceScore !== undefined) {
+                Text('相关度 ' + Math.round(item.relevanceScore * 100) + '%')
+                  .fontColor($r('app.color.link')).fontSize(12)
+              }
+            }
           }.alignItems(HorizontalAlign.Start).width('100%').padding(14).borderRadius(12)
           .backgroundColor($r('app.color.paper')).onClick(() => this.onOpen(item.memoId))
         }, (item: Memo) => item.memoId)
@@ -72,6 +79,7 @@ export struct Detail {
   onAction: (name: string, memo: Memo) => void = () => {}
   onMedia: (items: Attachment[], index: number) => void = () => {}
   @State private memo?: Memo = undefined
+  @State private local: boolean = false
   @State private error: string = ''
   private closed: boolean = false
 
@@ -82,9 +90,19 @@ export struct Detail {
     this.error = ''
     try {
       const memo = await api.get<Memo>('/memos/' + encodeURIComponent(this.memoId))
-      if (!this.closed) this.memo = memo
+      if (this.closed) return
+      this.memo = memo
+      this.local = false
+      offline.remember([memo])
     } catch (err) {
-      this.error = errorText(err as Error)
+      if (this.closed) return
+      if (err instanceof Unreachable) {
+        this.memo = offline.cached(this.memoId)
+        this.local = !!this.memo
+        this.error = '本机没有这条笔记的缓存，请联网后重试'
+      } else {
+        this.error = errorText(err as Error)
+      }
     }
   }
 
@@ -192,8 +210,10 @@ export struct Detail {
             .padding(14).borderRadius(12).backgroundColor($r('app.color.tint'))
             .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.onOpen(linked.memoId))
         }, (linked: Memo) => linked.memoId)
-        Links({ memoId: this.memoId, kind: 'backlinks', onOpen: this.onOpen })
-        Links({ memoId: this.memoId, kind: 'related', onOpen: this.onOpen })
+        if (!this.local) {
+          Links({ memoId: this.memoId, kind: 'backlinks', onOpen: this.onOpen })
+          Links({ memoId: this.memoId, kind: 'related', onOpen: this.onOpen })
+        }
       }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 730 })
       .padding({ left: 22, right: 22, top: 10, bottom: 48 })
     }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -215,6 +235,9 @@ export struct Detail {
         }
       }.width('100%').padding({ left: 6, right: 6 }).height(58)
       if (this.memo) {
+        if (this.local) {
+          Text('离线缓存 · 附件预览和更多关联笔记需联网').fontSize(13).fontColor($r('app.color.muted')).padding(8)
+        }
         this.body(this.memo)
       } else {
         Blank()

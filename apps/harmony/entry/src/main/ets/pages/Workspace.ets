@@ -1,3 +1,9 @@
+import { common } from '@kit.AbilityKit'
+import { refreshWidgets } from '../widget/WidgetSync'
+import { DraftFile } from '../editor/EditorData'
+import { latestDraft } from '../editor/DraftStore'
+import { peekImport, finishImport, claimFiles, Incoming } from '../incoming/Inbox'
+import { offline } from '../core/Offline'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api } from '../core/Api'
 import { User, Memo, Attachment, MemoFilter, Category } from '../core/Models'
@@ -34,6 +40,9 @@ export struct Workspace {
   onLogout: () => void = () => {}
   @StorageProp('folds') @Watch('measure') private folds: Crease[] = []
   @StorageLink('openFromPush') @Watch('consumePush') private pending: string = ''
+  @StorageProp('incomingCount') @Watch('consumePush') private incomingCount: number = 0
+  @StorageProp('workspaceActive') @Watch('refreshCards') private foreground: number = 0
+  @State private draft?: string = undefined
   @State private layout: Panes = new Panes()
   @State private route: string = ''
   @State private history: string[] = []
@@ -47,6 +56,9 @@ export struct Workspace {
   private mediaIndex: number = 0
   private areaWidth: number = 0
   private areaHeight: number = 0
+  private recoverId: string = ''
+  private initialShareText: string = ''
+  private initialShareFiles: DraftFile[] = []
   private original?: Memo
   private quote?: Memo
   private readonly editor: EditorController = new EditorController()
@@ -61,6 +73,8 @@ export struct Workspace {
       const saved = JSON.parse(readPreference('filter.' + this.user.uid)) as MemoFilter
       if (saved && Array.isArray(saved.tagNames) && Array.isArray(saved.tagIds)) this.filter = saved
     } catch (_) {}
+    this.refreshCards()
+    this.findDraft()
     this.loadCategories()
     this.consumePush()
   }
@@ -69,6 +83,44 @@ export struct Workspace {
     this.active = false
     this.controller.back = () => false
     this.controller.hide = () => {}
+  }
+
+  private refreshCards(): void {
+    if (this.active) refreshWidgets(this.getUIContext().getHostContext() as common.UIAbilityContext, this.user.uid)
+  }
+
+  private findDraft(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.draft = latestDraft(context.filesDir, this.user.uid)
+  }
+
+  private resumeDraft(): void {
+    if (this.draft === undefined || this.editing || this.busy) return
+    if (this.draft) this.edit(this.draft, true)
+    else this.create('text')
+  }
+
+  private edit(id: string, resume: boolean = false): void {
+    this.run(async () => {
+      try {
+        this.original = await offline.readForEdit(id)
+      } catch (err) {
+        if (!resume || !this.active || !validMemoId(id)) throw err as Error
+        // A deleted or evicted original must not leave a local draft stranded.
+        const choice = await this.getUIContext().getPromptAction().showDialog({
+          title: '暂时无法打开原笔记',
+          message: '可将本机草稿恢复为一条新的私密笔记。原笔记不会被修改。',
+          buttons: [
+            { text: '稍后再试', color: $r('app.color.muted') },
+            { text: '恢复为新笔记', color: $r('app.color.link') }
+          ]
+        })
+        if (!this.active || choice.index !== 1) return
+        this.original = undefined
+        this.recoverId = id
+      }
+      if (this.active) this.create('text')
+    })
   }
 
   private measure(): void {
@@ -105,12 +157,65 @@ export struct Workspace {
     this.route = route
   }
 
+  private blocked(): boolean {
+    return !this.active || this.busy || this.media.length > 0 || !!this.moving || this.route === 'settings'
+  }
+
+  private shortcut(action: string): void {
+    if (this.blocked()) return
+    if (action === 'save') {
+      if (this.editing) this.editor.save()
+    } else if (this.editing) {
+      this.toast('请先保存或退出当前编辑')
+    } else if (action === 'new') {
+      this.create('text')
+    } else {
+      this.show('search')
+      setTimeout(() => {
+        if (this.active && this.route === 'search' && !this.editing) {
+          this.getUIContext().getFocusController().requestFocus('aimo-search')
+        }
+      }, 50)
+    }
+  }
+
+  private acceptShare(item: Incoming, append: boolean): void {
+    if (item.files.length) {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      claimFiles(item, context.filesDir)
+    }
+    if (!item.text && !item.files.length) {
+      this.toast('未能读取分享内容，请重新分享或使用文件选择器')
+      finishImport(item, false)
+      return
+    }
+    if (append) {
+      if (!this.editor.appendShare(item.text, item.files)) {
+        this.toast('请结束当前操作后再添加')
+        return
+      }
+    } else {
+      this.initialShareText = item.text
+      this.initialShareFiles = item.files
+      this.create('text')
+    }
+    if (item.skipped) this.toast('部分附件无法读取，请重新选择')
+    finishImport(item, true)
+  }
+
   private consumePush(): void {
-    // Opening a notification must not discard a draft or interrupt an external picker.
-    if (!this.pending || this.editing || this.busy || this.media.length || this.moving || this.route === 'settings') return
+    if (this.blocked() || this.editing) return
+    const item = peekImport()
+    if (item) {
+      this.acceptShare(item, false)
+      return
+    }
+    if (!this.pending) return
     const target = this.pending
     this.pending = ''
     if (target === '@home') this.show('')
+    else if (target === '@compose') this.create('text')
+    else if (target === '@insights') this.show('insights')
     else if (target === '@review') this.show('reviews')
     else this.open(target)
   }
@@ -145,12 +250,20 @@ export struct Workspace {
     this.editing = ''
     this.original = undefined
     this.quote = undefined
+    this.recoverId = ''
+    this.initialShareText = ''
+    this.initialShareFiles = []
+    this.findDraft()
     if (saved) {
       this.revision++
-      if (saved.memoId !== this.selected()) this.open(saved.memoId, !!this.selected())
+      if (saved.pending) {
+        this.history = []
+        this.route = ''
+      } else if (saved.memoId !== this.selected()) this.open(saved.memoId, !!this.selected())
       this.loadCategories()
     }
-    this.consumePush()
+    // Allow ArkUI to remove the closed editor before mounting the next share.
+    setTimeout(() => this.consumePush(), 50)
   }
 
   private view(files: Attachment[], index: number): void {
@@ -183,6 +296,7 @@ export struct Workspace {
         secondaryButton: { value: '删除', fontColor: $r('app.color.danger'), action: () => {
           this.run(async () => {
             await api.delete<Object>('/memos/' + encodeURIComponent(item.memoId))
+            offline.forget(item.memoId)
             this.history = this.history.filter((id: string) => id !== item.memoId)
             this.revision++
             this.toast('笔记已删除')
@@ -196,10 +310,7 @@ export struct Workspace {
       this.quote = item
       this.create('text')
     } else if (name === 'edit') {
-      this.run(async () => {
-        this.original = await api.get<Memo>('/memos/' + encodeURIComponent(item.memoId))
-        if (this.active) this.create('text')
-      })
+      this.edit(item.memoId)
     }
   }
 
@@ -212,6 +323,7 @@ export struct Workspace {
       const current = await api.get<Memo>(path)
       const request: MoveRequest = { content: current.content, categoryId: categoryId }
       await api.put<Object>(path, request)
+      offline.forget(item.memoId)
       this.revision++
       this.moving = undefined
       this.toast('分类已更新')
@@ -267,6 +379,8 @@ export struct Workspace {
         this.navItem('reviews', '复习卡片', $r('app.media.ic_review'))
         this.navItem('insights', '记录与回顾', $r('app.media.ic_chart'))
         this.navItem('settings', '账户与设置', $r('app.media.ic_person'))
+        Text('Ctrl + N    新建\nCtrl + F    搜索\nCtrl + S    保存')
+          .fontSize(13).fontColor($r('app.color.muted')).lineHeight(26).width('100%').padding(15)
       }.width('100%').padding(12)
     }.width(this.layout.rail).height('100%').align(Alignment.Top).backgroundColor($r('app.color.panel'))
       .visibility(this.layout.rail ? Visibility.Visible : Visibility.None).enabled(!this.editing)
@@ -274,13 +388,23 @@ export struct Workspace {
 
   @Builder
   master() {
-    Stack() {
+    Column() {
+      if (this.draft !== undefined && !this.editing && !this.route) {
+        Button('继续上次未保存的草稿').fontSize(14).fontColor($r('app.color.link'))
+          .backgroundColor($r('app.color.tint')).height(38).width('92%').margin({ top: 8 })
+          .onClick(() => this.resumeDraft())
+      }
       Timeline({
+        onSynced: () => {
+          this.revision++
+          this.refreshCards()
+        },
+        onRefreshed: () => this.refreshCards(),
         selected: this.selected(), categories: this.categories, filter: this.filter, revision: this.revision,
         rail: this.layout.rail > 0, onOpen: (id: string) => this.open(id), onRoute: (mode: string) => this.show(mode),
         onCreate: (mode: string) => this.create(mode), onAction: (name: string, item: Memo) => this.action(name, item),
         onMedia: (files: Attachment[], index: number) => this.view(files, index)
-      }).visibility(this.route ? Visibility.None : Visibility.Visible)
+      }).layoutWeight(1).visibility(this.route ? Visibility.None : Visibility.Visible)
       if (this.route && this.route !== 'settings') {
         ForEach([this.route], (value: string) => {
           Discover({
@@ -320,10 +444,28 @@ export struct Workspace {
   content() {
     Stack() {
       if (this.editing) {
-        Editor({
-          controller: this.editor, mode: this.editing, memo: this.original, quote: this.quote,
-          onSaved: (memo: Memo) => this.closeEditor(memo), onCancel: () => this.closeEditor()
-        })
+        Column() {
+          if (this.incomingCount > 0) {
+            Row({ space: 6 }) {
+              Text('收到分享').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
+              Button('忽略').fontSize(14).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+                .onClick(() => {
+                  const item = peekImport()
+                  if (item) finishImport(item, false)
+                })
+              Button('加入当前笔记').fontSize(14).backgroundColor($r('app.color.accent'))
+                .onClick(() => {
+                  const item = peekImport()
+                  if (item) this.acceptShare(item, true)
+                })
+            }.width('100%').padding(8).backgroundColor($r('app.color.tint'))
+          }
+          Editor({
+            uid: this.user.uid, recoverId: this.recoverId, initialShareText: this.initialShareText, initialShareFiles: this.initialShareFiles,
+            controller: this.editor, mode: this.editing, memo: this.original, quote: this.quote,
+            onSaved: (memo: Memo) => this.closeEditor(memo), onCancel: () => this.closeEditor()
+          }).layoutWeight(1)
+        }.width('100%').height('100%')
       } else if (this.selected()) {
         ForEach([this.selected()], (id: string) => {
           Detail({
@@ -343,6 +485,7 @@ export struct Workspace {
         }
       }
     }.layoutWeight(1).align(Alignment.Center).backgroundColor($r('app.color.panel'))
+    .keyboardShortcut('s', [ModifierKey.CTRL], () => this.shortcut('save'))
     .visibility(this.layout.split || this.editing || this.selected() ? Visibility.Visible : Visibility.None)
   }
 
@@ -358,6 +501,7 @@ export struct Workspace {
       }.height('100%').width('100%')
       .visibility(this.route === 'settings' || this.media.length ? Visibility.None : Visibility.Visible)
       .enabled(!this.moving && !this.busy)
+      .keyboardShortcut('f', [ModifierKey.CTRL], () => this.shortcut('search'))
       if (this.route === 'settings') {
         Settings({
           user: this.user, controller: this.settings, onUpdated: this.onProfile, onLogout: this.onLogout,
@@ -385,6 +529,7 @@ export struct Workspace {
         }.width('100%').height('100%').backgroundColor('#32000000')
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.paper'))
+    .keyboardShortcut('n', [ModifierKey.CTRL], () => this.shortcut('new'))
     .onAreaChange((oldArea: Area, area: Area) => {
       this.areaWidth = Number(area.width)
       this.areaHeight = Number(area.height)

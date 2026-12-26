@@ -3,7 +3,17 @@ import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import { asset } from '@kit.AssetStoreKit'
 import { BusinessError } from '@kit.BasicServicesKit'
+import type { User } from './Models'
 import { BASE_URL, decode } from './Protocol'
+
+export class Unreachable extends Error {
+  constructor() { super('无法连接 Aimo，请检查网络后重试') }
+}
+
+interface BoundSession {
+  token: string
+  user: User
+}
 
 function key(): asset.AssetMap {
   const attrs: asset.AssetMap = new Map()
@@ -17,26 +27,72 @@ function key(): asset.AssetMap {
 
 class Client {
   private token: string = ''
+  private profile?: User = undefined
+  private assetChange: Promise<void> = Promise.resolve()
+
+  private serialize(action: () => Promise<void>): Promise<void> {
+    const result = this.assetChange.then(action)
+    this.assetChange = result.catch(() => {})
+    return result
+  }
+
+  restoredUser(): User | undefined { return this.profile }
+
   private generation: number = 0
   private cache: string = ''
+  private signedOut: string = ''
   private expired: () => void = () => {}
 
-  init(cache: string, expired: () => void): void {
+  init(cache: string, expired: () => void, files: string = ''): void {
     this.cache = cache
+    this.signedOut = files ? files + '/session-signed-out' : ''
     this.expired = expired
   }
 
+  // Logout still needs the in-memory token for push deregistration. Commit the
+  // barrier before any await, even if an earlier profile write is still running.
+  blockRestore(): void {
+    this.generation++
+    this.profile = undefined
+    try {
+      const file = fs.openSync(this.signedOut, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE)
+      try { fs.fsyncSync(file.fd) } finally { fs.closeSync(file) }
+    } catch (_) {
+      try {
+        asset.removeSync(key())
+      } catch (err) {
+        if ((err as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('本机退出失败，请检查可用空间')
+      }
+    }
+  }
+
   async restore(): Promise<boolean> {
+    const generation = ++this.generation
+    this.profile = undefined
+    this.token = ''
     if (typeof asset.query !== 'function') return false
     try {
+      if (this.signedOut && fs.accessSync(this.signedOut)) {
+        try { await this.clear() } catch (_) {}
+        return false
+      }
       const query = key()
       query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL)
       const records = await asset.query(query)
+      if (generation !== this.generation) return false
       if (!Array.isArray(records) || !records.length || !(records[0] instanceof Map)) return false
       const secret = records[0].get(asset.Tag.SECRET)
       if (!(secret instanceof Uint8Array) || !secret.length) return false
-      this.token = util.TextDecoder.create().decodeToString(secret)
-      this.generation++
+      const saved = util.TextDecoder.create().decodeToString(secret)
+      if (saved.startsWith('{')) {
+        const session = JSON.parse(saved) as BoundSession
+        if (!session.token || !session.user?.uid) throw new Error('无效会话')
+        this.profile = session.user
+        this.token = session.token
+      } else {
+        // Sessions created by earlier releases contained only the token.
+        this.token = saved
+      }
       return this.token.length > 0
     } catch (err) {
       if ((err as BusinessError).code === asset.ErrorCode.NOT_FOUND) return false
@@ -45,6 +101,33 @@ class Client {
   }
 
   async signIn(token: string): Promise<void> {
+    const generation = this.generation
+    await this.serialize(() => this.store(token))
+    if (generation !== this.generation) throw new Error('会话已切换')
+    try {
+      if (this.signedOut && fs.accessSync(this.signedOut)) fs.unlinkSync(this.signedOut)
+    } catch (_) {
+      throw new Error('无法保存本机登录状态，请检查存储空间')
+    }
+    this.generation++
+    this.profile = undefined
+    this.token = token
+  }
+
+  // Bind the last verified identity to its token in the same secure record.
+  // A plain preference such as 'last uid' can expose another account after an interrupted login.
+  async bindProfile(user: User): Promise<void> {
+    const generation = this.generation
+    if (!user.uid || !this.token) throw new Error('登录信息不完整')
+    const account: User = { uid: user.uid, nickname: user.nickname, email: user.email }
+    const session: BoundSession = { token: this.token, user: account }
+    await this.serialize(async () => {
+      if (generation === this.generation) await this.store(JSON.stringify(session))
+    })
+    if (generation === this.generation) this.profile = account
+  }
+
+  private async store(token: string): Promise<void> {
     if (!token) throw new Error('登录未返回有效凭据')
     try {
       const attrs = key()
@@ -55,15 +138,14 @@ class Client {
     } catch (_) {
       throw new Error('无法安全保存登录状态，请解锁后重试')
     }
-    this.generation++
-    this.token = token
   }
 
   async clear(): Promise<void> {
     this.generation++
     this.token = ''
+    this.profile = undefined
     try {
-      await asset.remove(key())
+      await this.serialize(() => asset.remove(key()))
     } catch (err) {
       if ((err as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
         throw new Error('无法移除本机登录凭据，请解锁后重试')
@@ -90,7 +172,8 @@ class Client {
       session = rcp.createSession()
       response = await session.fetch(request)
     } catch (_) {
-      throw new Error('无法连接 Aimo，请检查网络后重试')
+      if (generation !== this.generation) throw new Error('会话已切换')
+      throw new Unreachable()
     } finally {
       session?.close()
     }

@@ -43,6 +43,7 @@ export interface Category {
 }
 
 export interface Memo {
+  pending?: boolean
   memoId: string
   uid: string
   content: string

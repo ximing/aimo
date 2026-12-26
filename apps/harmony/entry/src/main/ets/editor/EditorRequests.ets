@@ -1,4 +1,5 @@
 import { api } from '../core/Api';
+import { offline } from '../core/Offline';
 import type { Attachment, Memo } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
 import type { DraftFile, EditorValues, Transcription } from './EditorData';
@@ -68,7 +69,9 @@ async function ensureUploaded(file: DraftFile, active: () => boolean): Promise<v
   }
 }
 
-export async function saveDraft(values: EditorValues, original: Memo | undefined, active: () => boolean): Promise<Memo> {
+export async function saveDraft(values: EditorValues, original: Memo | undefined, active: () => boolean,
+  uid: string = '', onQueued?: () => void, draftId?: string): Promise<Memo> {
+  if (uid) return offline.save(uid, values, original, active, onQueued, draftId);
   for (const file of values.files) {
     await ensureUploaded(file, active);
   }

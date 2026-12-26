@@ -332,6 +332,7 @@ struct SearchPanel {
     Column() {
       Row({ space: 8 }) {
         TextInput({ text: this.query, placeholder: '搜索笔记内容' })
+          .id('aimo-search').defaultFocus(true)
           .fontSize(16).fontColor($r('app.color.ink')).backgroundColor($r('app.color.panel'))
           .enabled(!this.editing).layoutWeight(1).maxLength(256).enterKeyType(EnterKeyType.Search)
           .cancelButton({ style: CancelButtonStyle.INPUT })

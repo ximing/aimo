@@ -1,3 +1,4 @@
+import { discardImports } from '../incoming/Inbox'
 import { api } from '../core/Api'
 import { User } from '../core/Models'
 import { errorText } from '../core/Protocol'
@@ -14,6 +15,7 @@ interface Session {
 
 @Component
 export struct Auth {
+  @StorageProp('incomingCount') private incomingCount: number = 0
   onSignIn: (user: User) => void = () => {}
   @State private signup: boolean = false
   @State private email: string = ''
@@ -73,6 +75,13 @@ export struct Auth {
         Text('Aimo').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         Text(this.signup ? '创建账户' : '登录你的卡片笔记').fontSize(15)
           .fontColor($r('app.color.muted')).margin({ bottom: 20 })
+        if (this.incomingCount > 0) {
+          Row({ space: 8 }) {
+            Text('登录后可编辑分享内容').fontSize(14).fontColor($r('app.color.ink'))
+            Button('取消接收').fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
+              .onClick(() => discardImports())
+          }
+        }
         TextInput({ placeholder: '邮箱', text: this.email }).type(InputType.Email)
           .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
           .onChange((value: string) => this.email = value)
