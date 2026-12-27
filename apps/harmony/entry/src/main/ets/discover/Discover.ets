@@ -2,7 +2,7 @@ import { preferences } from '@kit.ArkData'
 import { MemoCard } from '../components/MemoCard'
 import { api } from '../core/Api'
 import { memCache } from '../core/Cache'
-import { appendPage } from '../core/Feed'
+import { appendPage, filterLabel } from '../core/Feed'
 import { MemoDataSource } from '../core/MemoDataSource'
 import { Attachment, Category, Memo, MemoFilter, MemoPage } from '../core/Models'
 import { cardReuseId } from '../pages/Timeline'
@@ -15,6 +15,7 @@ import { ARadius, ASize } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
 
 export class DiscoverController {
+  closeFilter: () => boolean = () => false
   patch: (memo: Memo) => void = () => {}
   remove: (memoId: string) => void = () => {}
 }
@@ -427,6 +428,7 @@ struct Reviews {
 struct SearchPanel {
   initialFilter: MemoFilter = new MemoFilter()
   uid: string = ''
+  onBack: () => void = () => {}
   @Prop @Watch('rebuildCategories') categories: Category[] = []
   controller: DiscoverController = new DiscoverController()
   onOpen: (memoId: string) => void = () => {}
@@ -435,6 +437,7 @@ struct SearchPanel {
   @State private query: string = ''
   @State private filter: MemoFilter = new MemoFilter()
   @State private editing: boolean = false
+  @State private narrow: boolean = false
   @State private rowCount: number = 0
   @State private recent: string[] = []
   @State private loading: boolean = false
@@ -464,6 +467,7 @@ struct SearchPanel {
     const remove = (memoId: string) => this.removeMemo(memoId)
     this.boundPatch = patch
     this.boundRemove = remove
+    this.controller.closeFilter = () => this.closeFilter()
     this.controller.patch = patch
     this.controller.remove = remove
     const context = this.getUIContext().getHostContext()
@@ -481,6 +485,7 @@ struct SearchPanel {
   aboutToDisappear(): void {
     this.request++
     if (this.controller.patch === this.boundPatch) {
+      this.controller.closeFilter = () => false
       this.controller.patch = () => {}
     }
     if (this.controller.remove === this.boundRemove) {
@@ -603,19 +608,21 @@ struct SearchPanel {
     }
   }
 
-  private hasScope(): boolean {
-    return !!(this.filter.categoryId || this.filter.startDate || this.filter.endDate)
+  private closeFilter(): boolean {
+    if (!this.editing) return false
+    this.editing = false
+    return true
   }
 
-  private description(): string {
-    const parts: string[] = []
-    if (this.filter.categoryName) {
-      parts.push(this.filter.categoryName)
-    }
-    if (this.filter.startDate || this.filter.endDate) {
-      parts.push((this.filter.startDate || '起始') + ' 至 ' + (this.filter.endDate || '今天'))
-    }
-    return parts.length > 0 ? parts.join(' · ') : '限定分类与日期'
+  private toggleFilter(): void {
+    this.getUIContext().getFocusController().clearFocus()
+    this.editing = !this.editing
+  }
+
+  private applyScope(filter: MemoFilter): void {
+    this.filter = filter
+    this.editing = false
+    this.search()
   }
 
   @Builder
@@ -778,87 +785,106 @@ struct SearchPanel {
     })
   }
 
-  build() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Row({ space: 6 }) {
+  @Builder
+  private navigation() {
+    Row({ space: 6 }) {
+      IconBtn({
+        glyph: $r('sys.symbol.chevron_left'),
+        label: this.editing ? '取消筛选' : '返回',
+        tint: $r('app.color.ink'),
+        tap: () => {
+          if (!this.closeFilter()) this.onBack()
+        }
+      })
+      Row({ space: 4 }) {
+        if (!this.narrow) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(16)
             .fontColor([$r('app.color.muted')])
-            .margin({ left: 12 })
-          TextInput({ text: this.query, placeholder: '搜索笔记内容或语义…' })
-            .id('aimo-search')
-            .defaultFocus(true)
-            .fontSize(15)
-            .fontColor($r('app.color.ink'))
-            .placeholderColor($r('app.color.muted'))
-            .backgroundColor(Color.Transparent)
-            .padding({ left: 4, right: 8 })
-            .enabled(!this.editing)
-            .layoutWeight(1)
-            .height(42)
-            .maxLength(256)
-            .enterKeyType(EnterKeyType.Search)
-            .cancelButton({ style: CancelButtonStyle.INPUT })
-            .onChange((value: string) => {
-              if (value === this.query) {
-                return
-              }
-              this.reset(value)
-            })
-            .onSubmit(() => { this.search() })
         }
-        .layoutWeight(1)
-        .backgroundColor($r('app.color.panel'))
-        .borderRadius(ARadius.md)
-        .border({ width: 0.8, color: $r('app.color.line') })
-
-        Button('搜索', { type: ButtonType.Normal })
-          .backgroundColor($r('app.color.accent'))
-          .fontColor(Color.White)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .height(42)
-          .padding({ left: 14, right: 14 })
-          .borderRadius(ARadius.md)
-          .enabled(this.query.trim().length > 0 && !this.editing)
-          .onClick(() => { this.search() })
-      }.width('100%').padding({ left: 14, right: 14, top: 8 })
-
-      Row() {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+        TextInput({ text: this.query, placeholder: '搜索笔记…' })
+          .id('aimo-search')
+          .defaultFocus(true)
+          .fontSize(15)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.muted'))
+          .backgroundColor(Color.Transparent)
+          .padding({ left: 2, right: 2 })
+          .enabled(!this.editing)
+          .layoutWeight(1)
+          .height(38)
+          .maxLength(256)
+          .enterKeyType(EnterKeyType.Search)
+          .cancelButton({ style: CancelButtonStyle.INPUT })
+          .onChange((value: string) => {
+            if (value === this.query) {
+              return
+            }
+            this.reset(value)
+          })
+          .onSubmit(() => { this.search() })
+        if (this.query.trim() && !this.editing) {
+          Button('搜索', { type: ButtonType.Capsule })
             .fontSize(14)
-            .fontColor([this.hasScope() || this.editing ? $r('app.color.link') : $r('app.color.muted')])
-          Text(this.editing ? '收起筛选条件' : this.description())
-            .fontSize(13)
-            .fontWeight(this.hasScope() ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.hasScope() || this.editing ? $r('app.color.link') : $r('app.color.ink_secondary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.editing ? '▴' : '▾')
-            .fontSize(12)
-            .fontColor(this.hasScope() || this.editing ? $r('app.color.link') : $r('app.color.muted'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.link'))
+            .backgroundColor(Color.Transparent)
+            .height(38)
+            .padding({ left: 6, right: 12 })
+            .onClick(() => { this.search() })
         }
-        .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-        .backgroundColor(this.hasScope() || this.editing ? $r('app.color.tint') : $r('app.color.panel'))
-        .borderRadius(ARadius.pill)
-        .border({ width: 0.8, color: this.hasScope() || this.editing ? $r('app.color.accent') : $r('app.color.line') })
-        .onClick(() => {
-          this.getUIContext().getFocusController().clearFocus()
-          this.editing = !this.editing
-        })
-      }.width('100%').padding({ left: 14, right: 14, bottom: 2 })
+      }
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 13, right: 2 })
+      .backgroundColor($r('app.color.panel'))
+      .borderRadius(ARadius.pill)
+      .border({ width: 0.8, color: $r('app.color.line') })
 
+      IconBtn({
+        glyph: $r('sys.symbol.slider_horizontal_2'),
+        label: this.editing ? '收起筛选' : '按分类与日期筛选',
+        tint: this.editing || filterLabel(this.filter) ? $r('app.color.accent') : $r('app.color.ink'),
+        iconSize: 21,
+        badge: !!filterLabel(this.filter),
+        tap: () => this.toggleFilter()
+      })
+    }
+    .width('100%')
+    .height(ASize.header)
+    .padding({ left: 8, right: 8 })
+    .onAreaChange((_old: Area, area: Area) => {
+      this.narrow = Number(area.width) < 320
+    })
+
+    if (!this.editing && filterLabel(this.filter)) {
+      Row({ space: 8 }) {
+        Text(filterLabel(this.filter))
+          .fontSize(13)
+          .fontColor($r('app.color.link'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+          .onClick(() => this.toggleFilter())
+        Button('清除筛选', { type: ButtonType.Capsule })
+          .fontSize(12.5)
+          .height(30)
+          .padding({ left: 10, right: 10 })
+          .fontColor($r('app.color.link'))
+          .backgroundColor($r('app.color.tint'))
+          .onClick(() => this.applyScope(new MemoFilter()))
+      }.width('100%').padding({ left: 16, right: 14, bottom: 8 })
+    }
+  }
+
+  build() {
+    Column() {
+      this.navigation()
       if (this.editing) {
         FilterOptions({
           initialFilter: this.filter,
           searchOnly: true,
-          onApply: (value: MemoFilter) => {
-            this.filter = value
-            this.editing = false
-            this.search()
-          }
+          onApply: (value: MemoFilter) => this.applyScope(value)
         }).layoutWeight(1)
       }
       Column() {
@@ -866,7 +892,7 @@ struct SearchPanel {
       }
       .layoutWeight(1)
       .width('100%')
-      .padding({ left: 14, right: 14 })
+      .padding({ left: 14, right: 14, top: 2 })
       .visibility(this.editing ? Visibility.None : Visibility.Visible)
     }.width('100%').height('100%')
   }
@@ -899,12 +925,14 @@ export struct Discover {
     }
     this.boundPatch = patch
     this.boundRemove = remove
+    this.controller.closeFilter = () => this.childController.closeFilter()
     this.controller.patch = patch
     this.controller.remove = remove
   }
 
   aboutToDisappear(): void {
     if (this.controller.patch === this.boundPatch) {
+      this.controller.closeFilter = () => false
       this.controller.patch = () => {}
     }
     if (this.controller.remove === this.boundRemove) {
@@ -919,29 +947,31 @@ export struct Discover {
     if (this.mode === 'reviews') {
       return '复习卡片'
     }
-    return this.mode === 'insights' ? '记录与回顾' : '语义搜索'
+    return '记录与回顾'
   }
 
   build() {
     Column() {
-      Row({ space: 4 }) {
-        IconBtn({
-          glyph: $r('sys.symbol.chevron_left'),
-          label: '返回',
-          tint: $r('app.color.ink'),
-          tap: () => this.onBack()
-        })
-        Text(this.title())
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.ink'))
-      }
-      .width('100%')
-      .height(ASize.header)
-      .padding({ left: 6, right: 12 })
-      .alignItems(VerticalAlign.Center)
+      if (this.mode !== 'search') {
+        Row({ space: 4 }) {
+          IconBtn({
+            glyph: $r('sys.symbol.chevron_left'),
+            label: '返回',
+            tint: $r('app.color.ink'),
+            tap: () => this.onBack()
+          })
+          Text(this.title())
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+        }
+        .width('100%')
+        .height(ASize.header)
+        .padding({ left: 6, right: 12 })
+        .alignItems(VerticalAlign.Center)
 
-      Divider().color($r('app.color.line'))
+        Divider().color($r('app.color.line'))
+      }
 
       Column() {
         if (this.mode === 'filter') {
@@ -958,6 +988,7 @@ export struct Discover {
           Insights({ onOpen: this.onOpen })
         } else {
           SearchPanel({
+            onBack: this.onBack,
             categories: this.categories,
             initialFilter: this.initialFilter,
             uid: this.uid,

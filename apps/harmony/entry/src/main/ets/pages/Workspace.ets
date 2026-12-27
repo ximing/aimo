@@ -213,6 +213,7 @@ export struct Workspace {
 
   private show(route: string): void {
     if (this.editing || this.busy) return
+    this.timeline.closeActions()
     this.drawerOpen = false
     this.filterOpen = false
     if (route === 'reset') {
@@ -314,8 +315,9 @@ export struct Workspace {
     else if (this.editing) this.editor.back()
     else if (this.history.length) this.history = this.history.slice(0, -1)
     else if (this.route === 'settings') this.settings.back()
+    else if (this.route === 'search' && this.discover.closeFilter()) return true
     else if (this.route) this.route = ''
-    else return false
+    else return this.timeline.closeActions()
     this.consumePush()
     return true
   }
@@ -765,6 +767,10 @@ export struct Workspace {
       .shadow({ radius: 24, color: $r('app.color.shadow'), offsetX: 4 })
       .transition(TransitionEffect.move(TransitionEdge.START).animation({ duration: 220, curve: Curve.EaseOut }))
     }.width('100%').height('100%')
+    .gesture(PanGesture({ direction: PanDirection.Left, distance: 16 })
+      .onActionEnd((event: GestureEvent) => {
+        if (event.offsetX <= -56) this.drawerOpen = false
+      }))
   }
 
   @Builder
@@ -860,8 +866,12 @@ export struct Workspace {
           this.refreshCards(true)
         },
         onRefreshed: () => this.refreshCards(true),
-        onMenu: () => { this.drawerOpen = true },
-        onFilter: () => { this.filterOpen = true },
+        compact: !this.layout.split,
+        onMenu: () => {
+          this.timeline.closeActions()
+          this.drawerOpen = true
+        },
+        onFilter: () => this.show('filter'),
         selected: this.selected(), categories: this.categories, filter: this.filter, revision: this.revision,
         rail: this.layout.rail > 0, onOpen: (id: string) => this.open(id), onRoute: (mode: string) => this.show(mode),
         onCreate: (mode: string) => this.openEditor(mode), onAction: (name: string, item: Memo) => this.action(name, item),

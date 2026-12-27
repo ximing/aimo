@@ -173,6 +173,85 @@ test('unregistering a listener during callback does not skip sibling listeners',
 })
 
 const timelineSrc = source('pages/Timeline')
+const { Timeline, TouchType } = await import(moduleUrl(`
+  const ListScroller = class { closeAllSwipeActions() {} }
+  const MemoFilter = class {}
+  const MemoDataSource = class {}
+  export const TouchType = { Down: 0, Up: 1, Move: 2, Cancel: 3 }
+  ${timelineSrc.split('  @Builder')[0]
+    .replace(/^import .*$/gm, '')
+    .replace('export struct Timeline', 'export class Timeline')
+    .replace(/@[A-Z][a-zA-Z]*(?:\('[^']+'\))?\s*/g, '')}
+  }
+`))
+
+function touch(timeline, type, x, y, fingers = 1, memoId = '') {
+  const point = { id: 0, windowX: x, windowY: y }
+  timeline.trackSwipe({
+    type, touches: type === TouchType.Up ? [] : Array(fingers).fill(point), changedTouches: [point]
+  }, memoId)
+}
+
+test('a coalesced left swipe can reveal only its own row and never executes an action', async () => {
+  const timeline = new Timeline()
+  timeline.compact = true
+  const revealed = []
+  timeline.finishSwipe = id => revealed.push(id)
+  timeline.onAction = () => assert.fail('a swipe must not execute an action')
+  timeline.onMenu = () => assert.fail('unexpected drawer')
+  for (const [x, id] of [[208, 'short'], [70, ''], [70, 'm2']]) {
+    touch(timeline, TouchType.Down, 230, 130, 0, id)
+    touch(timeline, TouchType.Move, x, 128, 0, id)
+    touch(timeline, TouchType.Up, x, 128, 0, id)
+  }
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(revealed, ['m2'])
+})
+
+test('only a deliberate right swipe on the compact timeline opens the drawer', () => {
+  const timeline = new Timeline()
+  let opened = 0
+  timeline.onMenu = () => opened++
+  const drag = (x, y) => {
+    touch(timeline, TouchType.Down, 110, 200)
+    touch(timeline, TouchType.Move, 110 + x / 2, 200 + y / 2)
+    touch(timeline, TouchType.Up, 110 + x, 200 + y)
+  }
+  drag(120, 2) // split view
+  timeline.compact = true
+  drag(6, 2)
+  drag(-104, 1)
+  drag(120, -102)
+  drag(80, 190)
+  assert.equal(opened, 0)
+  drag(97, -19)
+  assert.equal(opened, 1)
+  // Synthesized input can supply only the changed touch, even on pointer down.
+  touch(timeline, TouchType.Down, 90, 180, 0)
+  touch(timeline, TouchType.Up, 160, 190)
+  assert.equal(opened, 2)
+})
+
+test('closing an item, scrolling, reversing direction or cancelling cannot also open the drawer', () => {
+  const timeline = new Timeline()
+  timeline.compact = true
+  timeline.onMenu = () => assert.fail('unexpected drawer')
+  timeline.swipedId = 'm1'
+  touch(timeline, TouchType.Down, 10, 40)
+  assert.equal(timeline.closeActions(), true)
+  assert.equal(timeline.closeActions(), false)
+  touch(timeline, TouchType.Up, 190, 42)
+
+  for (const step of [
+    [TouchType.Move, 103, 85], [TouchType.Move, 60, 40],
+    [TouchType.Cancel, 120, 40], [TouchType.Down, 110, 40, 2]
+  ]) {
+    touch(timeline, TouchType.Down, 100, 40)
+    touch(timeline, ...step)
+    touch(timeline, TouchType.Up, 240, 45)
+  }
+})
+
 const reuseFnMatch = timelineSrc.match(/export function cardReuseId[\s\S]*?\n\}/)
 assert.ok(reuseFnMatch, 'cardReuseId should be exported from Timeline.ets')
 const { cardReuseId } = await import(moduleUrl(reuseFnMatch[0]))

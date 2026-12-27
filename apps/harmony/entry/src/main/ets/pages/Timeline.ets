@@ -16,9 +16,13 @@ interface ListTags {
   tags: Tag[]
 }
 
+const SWIPE_SLOP = 12
+const REVEAL_DISTANCE = 70 // Half the width of the two actions and their spacing.
+
 export class TimelineController {
   patch: (memo: Memo) => void = () => {}
   remove: (memoId: string) => void = () => {}
+  closeActions: () => boolean = () => false
 }
 
 export function cardReuseId(item: Memo): string {
@@ -58,6 +62,7 @@ export struct Timeline {
   @Prop filter: MemoFilter = new MemoFilter()
   @Prop @Watch('changed') revision: number = 0
   @Prop rail: boolean = false
+  @Prop @Watch('resetSwipe') compact: boolean = false
   controller: TimelineController = new TimelineController()
   onRefreshed?: () => void
   onSynced?: () => void
@@ -85,7 +90,10 @@ export struct Timeline {
   @State private highlightId: number = 0
   private page: number = 0
   private generation: number = 0
-  private scroll: Scroller = new Scroller()
+  private scroll: ListScroller = new ListScroller()
+  private swipedId: string = ''
+  private swipeStart?: TouchObject
+  private firstMoveX: number = 0
   private current: string = ''
   private names: string[] = []
   @State private categoryMap: Record<string, string> = {}
@@ -103,6 +111,7 @@ export struct Timeline {
     this.rebuildCategories()
     this.controller.patch = (memo: Memo) => this.patchMemo(memo)
     this.controller.remove = (memoId: string) => this.removeMemo(memoId)
+    this.controller.closeActions = () => this.closeActions()
     this.changed()
   }
 
@@ -111,6 +120,67 @@ export struct Timeline {
     this.generation++
     this.controller.patch = () => {}
     this.controller.remove = () => {}
+    this.controller.closeActions = () => false
+  }
+
+  private closeActions(): boolean {
+    if (!this.swipedId) return false
+    this.swipedId = ''
+    try {
+      this.scroll.closeAllSwipeActions()
+    } catch (_) {
+      // A layout or route change can detach the list before the close request.
+      return false
+    }
+    return true
+  }
+
+  private resetSwipe(): void {
+    this.swipeStart = undefined
+    this.closeActions()
+  }
+
+  // A quick first swipe can end before ListItem has measured its action buttons.
+  // Let the native swipe settle first and only expand if it missed that drag.
+  private finishSwipe(id: string): void {
+    if (this.closed || !this.compact || this.swipedId || this.swipeStart) return
+    const row = this.getUIContext().getFrameNodeById('memo-' + id)
+    if (!row) return
+    try {
+      ListItemSwipeActionManager.expand(row, ListItemSwipeActionDirection.END)
+    } catch (_) {
+      // The row may have been recycled between the gesture and the next frame.
+    }
+  }
+
+  // Observe without competing with ListItem, scrolling or pull-to-refresh.
+  private trackSwipe(event: TouchEvent, memoId: string = ''): void {
+    if (!this.compact || this.swipedId || event.touches.length > 1 || event.type === TouchType.Cancel) {
+      this.swipeStart = undefined
+      return
+    }
+    const point = event.changedTouches[0] ?? event.touches[0]
+    if (event.type === TouchType.Down) {
+      this.swipeStart = point
+      this.firstMoveX = 0
+      return
+    }
+    const start = this.swipeStart
+    if (!start || !point || point.id !== start.id) return
+    const dx = point.windowX - start.windowX
+    const dy = Math.abs(point.windowY - start.windowY)
+    if ((dy > SWIPE_SLOP && dy > Math.abs(dx)) || dx * this.firstMoveX < 0) {
+      this.swipeStart = undefined
+      return
+    }
+    if (!this.firstMoveX && Math.abs(dx) > SWIPE_SLOP) this.firstMoveX = dx
+    if (event.type !== TouchType.Up) return
+    this.swipeStart = undefined
+    if (Math.abs(dx) <= dy * 1.6) return
+    if (dx >= 56) this.onMenu()
+    else if (memoId && dx <= -REVEAL_DISTANCE && this.firstMoveX <= -REVEAL_DISTANCE) {
+      setTimeout(() => this.finishSwipe(memoId), 0)
+    }
   }
 
   private patchMemo(memo: Memo): void {
@@ -129,6 +199,7 @@ export struct Timeline {
   }
 
   private changed(): void {
+    this.resetSwipe()
     const current = memoListPath(this.filter, 1)
     if (current !== this.current) {
       this.memoSource.reload([])
@@ -499,6 +570,7 @@ export struct Timeline {
           }
         }
         .scrollable(ScrollDirection.Horizontal)
+        .onTouch((event: TouchEvent) => event.stopPropagation())
         .scrollBar(BarState.Off)
         .edgeEffect(AScroll.edge, AScroll.nested)
         .layoutWeight(1)
@@ -573,6 +645,36 @@ export struct Timeline {
     return cardReuseId(item)
   }
 
+  @Builder
+  private swipeButton(item: Memo, name: string, label: string, glyph: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 5 }) {
+        SymbolGlyph(glyph).fontSize(21)
+          .fontColor([name === 'delete' ? $r('app.color.danger') : $r('app.color.link')])
+        Text(label).fontSize(AType.control).fontWeight(FontWeight.Medium)
+          .fontColor(name === 'delete' ? $r('app.color.danger') : $r('app.color.link'))
+      }
+    }
+    .width(60)
+    .height(68)
+    .padding(0)
+    .borderRadius(ARadius.lg)
+    .backgroundColor(name === 'delete' ? $r('app.color.danger_bg') : $r('app.color.tint'))
+    .accessibilityText(label + '笔记')
+    .onClick(() => {
+      this.closeActions()
+      this.onAction(name, item)
+    })
+  }
+
+  @Builder
+  private swipeButtons(item: Memo) {
+    Row({ space: 8 }) {
+      this.swipeButton(item, 'edit', '编辑', $r('sys.symbol.pencil_line'))
+      this.swipeButton(item, 'delete', '删除', $r('sys.symbol.trash'))
+    }.padding({ left: 10, right: 2 })
+  }
+
   private hasListHeader(): boolean {
     return (this.expanded && this.outbox.length > 0) || (!this.local && !filterLabel(this.filter))
   }
@@ -590,7 +692,7 @@ export struct Timeline {
           ForEach([this.highlightId], (id: number) => {
             Highlights({ onOpen: this.onOpen })
           }, (id: number) => id.toString())
-        }.width('100%')
+        }.width('100%').onTouch((event: TouchEvent) => event.stopPropagation())
       }
     }
     .width('100%')
@@ -669,6 +771,21 @@ export struct Timeline {
                     onAction: this.onAction
                   }).reuseId(this.cardReuseId(item))
                 }
+                .id('memo-' + item.memoId)
+                .onTouch((event: TouchEvent) => {
+                  event.stopPropagation()
+                  this.trackSwipe(event, item.memoId)
+                })
+                .swipeAction(this.compact ? {
+                  end: {
+                    builder: () => { this.swipeButtons(item) },
+                    onStateChange: (state: SwipeActionState) => {
+                      if (state === SwipeActionState.EXPANDED) this.swipedId = item.memoId
+                      else if (this.swipedId === item.memoId) this.swipedId = ''
+                    }
+                  },
+                  edgeEffect: SwipeEdgeEffect.None
+                } : {})
               }, (item: Memo) => item.memoId + '-' + item.updatedAt + '-' + (item.categoryId || '') + '-' + (item.isPublic ? '1' : '0'))
             }
           }
@@ -679,6 +796,7 @@ export struct Timeline {
           .edgeEffect(AScroll.edge, AScroll.page)
           .contentStartOffset(2)
           .contentEndOffset(86)
+          .onScrollStart(() => { this.closeActions() })
           .onDidScroll(() => {
             const y = this.scroll.currentOffset().yOffset
             if (this.top !== (y > 420)) {
@@ -726,5 +844,6 @@ export struct Timeline {
         .hitTestBehavior(HitTestMode.Transparent)
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.paper'))
+    .onTouch((event: TouchEvent) => this.trackSwipe(event))
   }
 }

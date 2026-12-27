@@ -122,8 +122,8 @@ async function workspace() {
     class EditorController {}
     class SettingsController {}
     class ViewerController {}
-    class TimelineController { patch = () => {}; remove = () => {} }
-    class DiscoverController { patch = () => {}; remove = () => {} }
+    ${code('pages/Timeline').match(/export class TimelineController[\s\S]*?\n\}/)[0]}
+    ${code('discover/Discover').match(/export class DiscoverController[\s\S]*?\n\}/)[0]}
     const refreshWidgets = () => {}
     const audioPlayer = { pause() {} }
     const memCache = { get() { return undefined }, set() {}, invalidate() {} }
@@ -140,6 +140,29 @@ async function workspace() {
   screen.refreshCards = () => {}
   return screen
 }
+
+test('back dismisses revealed actions or search filters before leaving the current view', async () => {
+  const screen = await workspace()
+  let rowOpen = true
+  screen.timeline.closeActions = () => {
+    const wasOpen = rowOpen
+    rowOpen = false
+    return wasOpen
+  }
+  assert.equal(screen.back(), true)
+  assert.equal(rowOpen, false)
+  assert.equal(screen.back(), false)
+
+  rowOpen = true
+  screen.show('search')
+  assert.equal(rowOpen, false)
+  screen.discover.closeFilter = () => true
+  assert.equal(screen.back(), true)
+  assert.equal(screen.route, 'search')
+  screen.discover.closeFilter = () => false
+  assert.equal(screen.back(), true)
+  assert.equal(screen.route, '')
+})
 
 test('keyboard shortcuts cannot interrupt editing or a picker, pending saves return to the list', async () => {
   const screen = await workspace()

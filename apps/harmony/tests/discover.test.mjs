@@ -82,6 +82,34 @@ test('SearchPanel onChange guards identical query before resetting in-flight sea
   )
 })
 
+test('cancelling a search filter preserves results, applying and clearing it repeat the current query', async () => {
+  const panel = discoverSrc.split('struct SearchPanel {')[1].split('  @Builder')[0]
+    .replace(/@[A-Z][a-zA-Z]*(?:\('[^']+'\))?\s*/g, '')
+  const logic = `
+    class MemoFilter {}
+    class DiscoverController {}
+    class MemoDataSource {}
+    export class SearchPanel {${panel}}
+  `
+  const { SearchPanel } = await import(
+    'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(logic)).toString('base64')
+  )
+  const screen = new SearchPanel()
+  const requests = []
+  screen.search = () => requests.push([screen.query, screen.filter.categoryId, screen.editing])
+  screen.query = '西湖散步'
+  screen.editing = true
+  screen.page = 2
+  assert.equal(screen.closeFilter(), true)
+  assert.equal(screen.closeFilter(), false)
+  assert.equal(screen.page, 2)
+  assert.deepEqual(requests, [])
+  screen.editing = true
+  screen.applyScope({ categoryId: 'c1' })
+  screen.applyScope({ categoryId: '' })
+  assert.deepEqual(requests, [['西湖散步', 'c1', false], ['西湖散步', '', false]])
+})
+
 test('Discover exports DiscoverController and wires LazyForEach, Refresh, onAction, and onMedia', () => {
   assert.match(discoverSrc, /export class DiscoverController\s*\{[\s\S]*patch:\s*\(memo: Memo\) => void[\s\S]*remove:\s*\(memoId: string\) => void/)
   assert.match(discoverSrc, /export struct Discover\s*\{[\s\S]*controller:\s*DiscoverController = new DiscoverController\(\)[\s\S]*onAction\?: \(name: string, item: Memo\) => void[\s\S]*onMedia\?: \(files: Attachment\[\], index: number\) => void/)
