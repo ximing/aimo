@@ -11,7 +11,7 @@ import { copyFilter, FilterOptions } from './FilterOptions'
 import { Insights } from './Highlights'
 import { TimelineSkeleton } from '../design/Skeleton'
 import { EmptyState, IconBtn } from '../design/UiKit'
-import { ARadius, ASize } from '../design/Tokens'
+import { ARadius, ASize, ASpace, AType } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
 
 export class DiscoverController {
@@ -426,6 +426,8 @@ struct Reviews {
 
 @Component
 struct SearchPanel {
+  @Prop rail: boolean = false
+  @Prop narrowSearch: boolean = false
   initialFilter: MemoFilter = new MemoFilter()
   uid: string = ''
   onBack: () => void = () => {}
@@ -437,7 +439,6 @@ struct SearchPanel {
   @State private query: string = ''
   @State private filter: MemoFilter = new MemoFilter()
   @State private editing: boolean = false
-  @State private narrow: boolean = false
   @State private rowCount: number = 0
   @State private recent: string[] = []
   @State private loading: boolean = false
@@ -447,6 +448,7 @@ struct SearchPanel {
   @State private page: number = 0
   @State private categoryMap: Record<string, string> = {}
   private memoSource: MemoDataSource = new MemoDataSource()
+  private focusPending: boolean = true
   private request: number = 0
   private store?: preferences.Preferences
   private boundPatch?: (memo: Memo) => void
@@ -605,6 +607,18 @@ struct SearchPanel {
         this.loading = false
         this.refreshing = false
       }
+    }
+  }
+
+  private focusOnEntry(visible: boolean): void {
+    // The panel stays mounted behind a note. Returning to results must not reopen the keyboard.
+    if (!visible || !this.focusPending) return
+    this.focusPending = false
+    if (this.editing) return
+    try {
+      this.getUIContext().getFocusController().requestFocus('aimo-search')
+    } catch (_) {
+      // The workspace can be disabled or closed before the visibility callback runs.
     }
   }
 
@@ -786,33 +800,47 @@ struct SearchPanel {
   }
 
   @Builder
+  private backButton() {
+    IconBtn({
+      glyph: $r('sys.symbol.chevron_left'),
+      label: this.editing ? '取消筛选' : '返回',
+      tint: $r('app.color.ink'),
+      btnSize: this.rail ? ASize.iconSm + 2 * ASpace.sm : ASize.button,
+      tap: () => {
+        if (!this.closeFilter()) this.onBack()
+      }
+    })
+    .margin(this.rail ? { left: -ASpace.sm, right: -ASpace.sm } : 0)
+  }
+
+  @Builder
   private navigation() {
     Row({ space: 6 }) {
-      IconBtn({
-        glyph: $r('sys.symbol.chevron_left'),
-        label: this.editing ? '取消筛选' : '返回',
-        tint: $r('app.color.ink'),
-        tap: () => {
-          if (!this.closeFilter()) this.onBack()
-        }
-      })
-      Row({ space: 4 }) {
-        if (!this.narrow) {
+      if (!this.rail) {
+        this.backButton()
+      }
+      Row({ space: ASpace.sm }) {
+        if (this.rail) {
+          // With a pinned sidebar there is no menu button to replace. Use the magnifier's slot.
+          this.backButton()
+        } else if (!this.narrowSearch) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(16)
+            .fontSize(ASize.iconSm)
             .fontColor([$r('app.color.muted')])
         }
         TextInput({ text: this.query, placeholder: '搜索笔记…' })
           .id('aimo-search')
-          .defaultFocus(true)
-          .fontSize(15)
+          .enableKeyboardOnFocus(true)
+          .onVisibleAreaChange([0], (visible: boolean) => this.focusOnEntry(visible))
+          .fontSize(AType.label)
           .fontColor($r('app.color.ink'))
+          .placeholderFont({ size: AType.label })
           .placeholderColor($r('app.color.muted'))
           .backgroundColor(Color.Transparent)
-          .padding({ left: 2, right: 2 })
+          .padding(0)
           .enabled(!this.editing)
           .layoutWeight(1)
-          .height(38)
+          .height('100%')
           .maxLength(256)
           .enterKeyType(EnterKeyType.Search)
           .cancelButton({ style: CancelButtonStyle.INPUT })
@@ -825,21 +853,22 @@ struct SearchPanel {
           .onSubmit(() => { this.search() })
         if (this.query.trim() && !this.editing) {
           Button('搜索', { type: ButtonType.Capsule })
-            .fontSize(14)
+            .fontSize(AType.label)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.link'))
             .backgroundColor(Color.Transparent)
-            .height(38)
-            .padding({ left: 6, right: 12 })
+            .height('100%')
+            .padding({ left: 2, right: 2 })
             .onClick(() => { this.search() })
         }
       }
       .layoutWeight(1)
-      .height(40)
-      .padding({ left: 13, right: 2 })
+      .height(ASize.compactHit)
+      .padding({ left: 13, right: 10 })
       .backgroundColor($r('app.color.panel'))
       .borderRadius(ARadius.pill)
       .border({ width: 0.8, color: $r('app.color.line') })
+      .alignItems(VerticalAlign.Center)
 
       IconBtn({
         glyph: $r('sys.symbol.slider_horizontal_2'),
@@ -852,10 +881,8 @@ struct SearchPanel {
     }
     .width('100%')
     .height(ASize.header)
-    .padding({ left: 8, right: 8 })
-    .onAreaChange((_old: Area, area: Area) => {
-      this.narrow = Number(area.width) < 320
-    })
+    .padding({ left: this.rail ? 12 : 8, right: 8 })
+    .alignItems(VerticalAlign.Center)
 
     if (!this.editing && filterLabel(this.filter)) {
       Row({ space: 8 }) {
@@ -901,6 +928,8 @@ struct SearchPanel {
 @Component
 export struct Discover {
   mode: string = 'search'
+  @Prop rail: boolean = false
+  @Prop narrowSearch: boolean = false
   initialFilter: MemoFilter = new MemoFilter()
   uid: string = ''
   onApply: (value: MemoFilter) => void = () => {}
@@ -988,6 +1017,8 @@ export struct Discover {
           Insights({ onOpen: this.onOpen })
         } else {
           SearchPanel({
+            rail: this.rail,
+            narrowSearch: this.narrowSearch,
             onBack: this.onBack,
             categories: this.categories,
             initialFilter: this.initialFilter,

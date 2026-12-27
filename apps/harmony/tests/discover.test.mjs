@@ -82,7 +82,7 @@ test('SearchPanel onChange guards identical query before resetting in-flight sea
   )
 })
 
-test('cancelling a search filter preserves results, applying and clearing it repeat the current query', async () => {
+async function searchPanel() {
   const panel = discoverSrc.split('struct SearchPanel {')[1].split('  @Builder')[0]
     .replace(/@[A-Z][a-zA-Z]*(?:\('[^']+'\))?\s*/g, '')
   const logic = `
@@ -94,7 +94,38 @@ test('cancelling a search filter preserves results, applying and clearing it rep
   const { SearchPanel } = await import(
     'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(logic)).toString('base64')
   )
-  const screen = new SearchPanel()
+  return new SearchPanel()
+}
+
+test('search focuses on first visibility, without stealing focus when returning to results', async () => {
+  const focused = []
+  const context = () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) })
+  const screen = await searchPanel()
+  screen.getUIContext = context
+  screen.focusOnEntry(false)
+  assert.deepEqual(focused, [])
+  screen.focusOnEntry(true)
+  assert.deepEqual(focused, ['aimo-search'])
+  screen.focusOnEntry(false)
+  screen.focusOnEntry(true)
+  assert.deepEqual(focused, ['aimo-search'])
+
+  const reopened = await searchPanel()
+  reopened.getUIContext = context
+  reopened.focusOnEntry(true)
+  assert.deepEqual(focused, ['aimo-search', 'aimo-search'])
+
+  const filtering = await searchPanel()
+  filtering.getUIContext = context
+  filtering.editing = true
+  filtering.focusOnEntry(true)
+  filtering.closeFilter()
+  filtering.focusOnEntry(true)
+  assert.equal(focused.length, 2)
+})
+
+test('cancelling a search filter preserves results, applying and clearing it repeat the current query', async () => {
+  const screen = await searchPanel()
   const requests = []
   screen.search = () => requests.push([screen.query, screen.filter.categoryId, screen.editing])
   screen.query = '西湖散步'

@@ -173,6 +173,11 @@ export struct Workspace {
     if (this.layout.rail > 0 && this.drawerOpen) this.drawerOpen = false
   }
 
+  private narrowSearch(): boolean {
+    const width = this.layout.split && !this.layout.stacked ? this.layout.list : this.areaWidth
+    return width > 0 && width < 320
+  }
+
   private toast(message: string): void {
     if (!this.active) return
     try { this.getUIContext().getPromptAction().showToast({ message: message }) } catch (_) {}
@@ -242,10 +247,15 @@ export struct Workspace {
     } else if (action === 'new') {
       this.openEditor('text')
     } else {
+      const refocus = this.route === 'search'
       this.show('search')
+      if (!refocus) return
       setTimeout(() => {
-        if (this.active && this.route === 'search' && !this.editing) {
+        if (this.blocked() || this.route !== 'search' || this.editing || this.selected()) return
+        try {
           this.getUIContext().getFocusController().requestFocus('aimo-search')
+        } catch (_) {
+          // The search field is disabled while editing filters.
         }
       }, 50)
     }
@@ -867,6 +877,7 @@ export struct Workspace {
         },
         onRefreshed: () => this.refreshCards(true),
         compact: !this.layout.split,
+        narrowSearch: this.narrowSearch(),
         onMenu: () => {
           this.timeline.closeActions()
           this.drawerOpen = true
@@ -882,6 +893,7 @@ export struct Workspace {
       if (this.route === 'search') {
         ForEach([this.route], (value: string) => {
           Discover({
+            rail: this.layout.rail > 0, narrowSearch: this.narrowSearch(),
             mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
             controller: this.discover,
             onApply: (filter: MemoFilter) => this.apply(filter), onOpen: (id: string) => this.open(id),

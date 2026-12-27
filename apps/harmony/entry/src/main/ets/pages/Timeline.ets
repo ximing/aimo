@@ -9,7 +9,7 @@ import { MemoCard } from '../components/MemoCard'
 import { Highlights } from '../discover/Highlights'
 import { TimelineSkeleton } from '../design/Skeleton'
 import { EmptyState, IconBtn } from '../design/UiKit'
-import { ARadius, ASize, AType } from '../design/Tokens'
+import { ARadius, ASize, ASpace, AType } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
 
 interface ListTags {
@@ -62,6 +62,7 @@ export struct Timeline {
   @Prop filter: MemoFilter = new MemoFilter()
   @Prop @Watch('changed') revision: number = 0
   @Prop rail: boolean = false
+  @Prop narrowSearch: boolean = false
   @Prop @Watch('resetSwipe') compact: boolean = false
   controller: TimelineController = new TimelineController()
   onRefreshed?: () => void
@@ -505,12 +506,14 @@ export struct Timeline {
         })
       }
 
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(16)
-          .fontColor([$r('app.color.muted')])
+      Row({ space: ASpace.sm }) {
+        if (!this.narrowSearch) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(ASize.iconSm)
+            .fontColor([$r('app.color.muted')])
+        }
         Text('搜索笔记…')
-          .fontSize(14)
+          .fontSize(AType.label)
           .fontColor($r('app.color.muted'))
           .layoutWeight(1)
           .maxLines(1)
@@ -525,7 +528,7 @@ export struct Timeline {
         }
       }
       .layoutWeight(1)
-      .height(38)
+      .height(ASize.compactHit)
       .padding({ left: 13, right: 10 })
       .backgroundColor($r('app.color.panel'))
       .borderRadius(ARadius.pill)
