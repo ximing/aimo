@@ -32,6 +32,17 @@ export async function orientPixelMap(source: image.ImageSource, pixels: image.Pi
   if (['Bottom-left', 'Right-bottom', '4', '7'].includes(value)) await pixels.flip(false, true)
 }
 
+export function computePhotoScale(w: number, h: number): number {
+  if (w < 1 || h < 1) return 1
+  const shortEdge = Math.min(w, h)
+  const longEdge = Math.max(w, h)
+  const aspect = longEdge / Math.max(1, shortEdge)
+  if (aspect > 3) {
+    return Math.min(1, 1440 / shortEdge, Math.sqrt(8000000 / Math.max(1, w * h)))
+  }
+  return Math.min(1, 2048 / longEdge)
+}
+
 function replaceExt(name: string, ext: string): string {
   const index = name.lastIndexOf('.')
   if (index <= 0) return name + ext
@@ -69,12 +80,21 @@ export async function compressPhoto(sourcePath: string, name: string, mime: stri
     const ori = await source.getImageProperty(image.PropertyKey.ORIENTATION).catch((): string => '')
     const normalOrientation = !ori || ori === '1' || ori === 'Top-left'
 
+    const shortEdge = Math.min(w, h)
+    const longEdge = Math.max(w, h)
+    const aspect = longEdge / Math.max(1, shortEdge)
+
     const keepPng = lowerMime === 'image/png' && alphaType !== image.AlphaType.OPAQUE
-    if ((lowerMime === 'image/jpeg' || keepPng) && Math.max(w, h) <= 2048 && stat.size < 300 * 1024 && normalOrientation) {
+    if (aspect > 3) {
+      if (stat.size < 2 * 1024 * 1024 && normalOrientation &&
+        (lowerMime === 'image/jpeg' || lowerMime === 'image/png')) {
+        return unchanged
+      }
+    } else if ((lowerMime === 'image/jpeg' || keepPng) && longEdge <= 2048 && stat.size < 300 * 1024 && normalOrientation) {
       return unchanged
     }
 
-    const scale = Math.min(1, 2048 / Math.max(w, h))
+    const scale = computePhotoScale(w, h)
     pixels = await source.createPixelMap({
       desiredSize: {
         width: Math.max(1, Math.round(w * scale)),

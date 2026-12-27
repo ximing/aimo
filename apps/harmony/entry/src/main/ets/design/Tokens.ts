@@ -88,7 +88,10 @@ export function extractHost(url: string): string {
 
 export function fileBadge(mime: string, filename: string): string {
   const lower = (filename || '').toLowerCase()
-  if (mime.includes('pdf') || lower.endsWith('.pdf')) return 'PDF'
+  const type = (mime || '').toLowerCase()
+  if (type.startsWith('video/') || lower.endsWith('.mp4') || lower.endsWith('.mov') ||
+    lower.endsWith('.mkv') || lower.endsWith('.webm')) return 'VIDEO'
+  if (type.includes('pdf') || lower.endsWith('.pdf')) return 'PDF'
   if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'DOC'
   if (lower.endsWith('.xls') || lower.endsWith('.xlsx') || lower.endsWith('.csv')) return 'XLS'
   if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) return 'PPT'

@@ -5,7 +5,7 @@ import { util } from '@kit.ArkTS'
 import { Attachment } from '../core/Models'
 import { mediaUrl } from '../core/Protocol'
 import { briefSize } from '../core/Feed'
-import { api, RequestCanceled } from '../core/Api'
+import { api, DownloadHandle, RequestCanceled } from '../core/Api'
 import { audioPlayer } from '../core/AudioPlayer'
 import { ARadius, ASize, formatClock } from '../design/Tokens'
 
@@ -132,6 +132,65 @@ struct Recording {
 }
 
 @Component
+struct VideoSlide {
+  @Prop url: string = ''
+  @Prop @Watch('onActiveChange') active: boolean = true
+  @StorageProp('appBackground') @Watch('onAppBackground') private backgroundAt: number = 0
+  onErrorRefresh: () => void = () => {}
+  onFullscreenChange: (full: boolean, exit: () => void) => void = () => {}
+  private readonly controller: VideoController = new VideoController()
+  private full: boolean = false
+  private readonly exitAction: () => void = () => {
+    this.controller.exitFullscreen()
+  }
+
+  aboutToDisappear(): void {
+    if (this.full) {
+      this.controller.exitFullscreen()
+      this.full = false
+      this.onFullscreenChange(false, this.exitAction)
+    }
+    this.controller.pause()
+  }
+
+  private onActiveChange(): void {
+    if (!this.active) {
+      if (this.full) {
+        this.controller.exitFullscreen()
+        this.full = false
+        this.onFullscreenChange(false, this.exitAction)
+      }
+      this.controller.pause()
+    } else {
+      this.controller.start()
+    }
+  }
+
+  private onAppBackground(): void {
+    if (this.full) {
+      this.controller.exitFullscreen()
+      this.full = false
+      this.onFullscreenChange(false, this.exitAction)
+    }
+    this.controller.pause()
+  }
+
+  build() {
+    Video({ src: this.url, controller: this.controller })
+      .autoPlay(this.active)
+      .controls(true)
+      .width('100%')
+      .height('100%')
+      .objectFit(ImageFit.Contain)
+      .onFullscreenChange((event) => {
+        this.full = event.fullscreen
+        this.onFullscreenChange(event.fullscreen, this.exitAction)
+      })
+      .onError(() => { this.onErrorRefresh() })
+  }
+}
+
+@Component
 struct Photo {
   @Prop url: string = ''
   @Prop @Watch('onActiveChange') active: boolean = true
@@ -147,6 +206,10 @@ struct Photo {
   private areaHeight: number = 0
   private imgWidth: number = 0
   private imgHeight: number = 0
+
+  aboutToDisappear(): void {
+    this.onSwipeLock(false)
+  }
 
   private onActiveChange(): void {
     if (!this.active && (this.zoom !== 1 || this.x !== 0 || this.y !== 0)) {
@@ -172,9 +235,13 @@ struct Photo {
     return imgRatio >= areaRatio ? this.areaWidth / imgRatio : this.areaHeight
   }
 
+  private maxOffset(areaSize: number, fittedSize: number): number {
+    return Math.max(0, (fittedSize * this.zoom - areaSize) / 2)
+  }
+
   private clamp(value: number, fittedSize: number, areaSize: number): number {
-    const maxOffset = Math.max(0, (fittedSize * this.zoom - areaSize) / 2)
-    return Math.max(-maxOffset, Math.min(maxOffset, value))
+    const limit = this.maxOffset(areaSize, fittedSize)
+    return Math.max(-limit, Math.min(limit, value))
   }
 
   build() {
@@ -231,8 +298,16 @@ struct Photo {
         })
         .onActionUpdate((event: GestureEvent) => {
           if (this.zoom <= 1) return
-          this.x = this.clamp(this.lastX + event.offsetX, this.fittedWidth(), this.areaWidth)
+          const fittedWidth = this.fittedWidth()
+          const rawX = this.lastX + event.offsetX
+          const limitX = this.maxOffset(this.areaWidth, fittedWidth)
+          this.x = this.clamp(rawX, fittedWidth, this.areaWidth)
           this.y = this.clamp(this.lastY + event.offsetY, this.fittedHeight(), this.areaHeight)
+          if (Math.abs(rawX) > limitX + 12) {
+            this.onSwipeLock(false)
+          } else {
+            this.onSwipeLock(true)
+          }
         })
     ))
   }
@@ -254,15 +329,15 @@ export struct Viewer {
   @State private loading: boolean[] = []
   @State private swipeDisabled: boolean = false
   @State private saving: boolean = false
-  @StorageProp('appBackground') @Watch('onAppBackground') private backgroundAt: number = 0
   private readonly swiper: SwiperController = new SwiperController()
-  private readonly video: VideoController = new VideoController()
   private refreshed: Set<number> = new Set()
   private refreshing: Set<number> = new Set()
   private full: boolean = false
+  private exitVideoFullscreen?: () => void = undefined
   private active: boolean = true
   private picking: boolean = false
-  private cancelDownload?: () => void = undefined
+  private activeDownload?: DownloadHandle = undefined
+  private saveCanceled: boolean = false
 
   aboutToAppear(): void {
     audioPlayer.pause()
@@ -271,7 +346,7 @@ export struct Viewer {
     this.failed = this.urls.map((u: string) => !u)
     this.loading = this.files.map(() => false)
     this.controller.back = () => {
-      if (this.full) this.video.exitFullscreen()
+      if (this.full && this.exitVideoFullscreen) this.exitVideoFullscreen()
       else this.onClose()
     }
     if (this.files.length > 0 && !this.urls[this.index]) {
@@ -281,16 +356,14 @@ export struct Viewer {
 
   aboutToDisappear(): void {
     this.active = false
-    this.cancelDownload?.()
-    this.cancelDownload = undefined
+    this.cancelSave()
+    this.exitVideoFullscreen = undefined
     this.controller.back = () => {}
   }
 
-  private onAppBackground(): void {
-    const current = this.files[this.index]
-    if (current && current.type.startsWith('video/')) {
-      this.video.pause()
-    }
+  private cancelSave(): void {
+    this.saveCanceled = true
+    this.activeDownload?.cancel()
   }
 
   private currentUrl(): string {
@@ -299,6 +372,7 @@ export struct Viewer {
 
   private async refreshUrl(idx: number, force: boolean = false): Promise<void> {
     if (idx < 0 || idx >= this.files.length) return
+    if (idx === this.index) this.swipeDisabled = false
     if (!force && this.refreshed.has(idx)) {
       this.failed[idx] = true
       return
@@ -337,32 +411,52 @@ export struct Viewer {
 
   private async save(): Promise<void> {
     if (this.saving || this.picking) return
-    const url = this.currentUrl()
-    if (!url) return
-    const file = this.files[this.index]
+    const idx = this.index
+    const url = this.urls[idx] || ''
+    const file = this.files[idx]
+    if (!url || !file) return
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext
-    this.picking = true
-    let targetUri = ''
-    try {
-      const uris = await new picker.DocumentViewPicker(context).save({
-        newFileNames: [file.filename.replace(/[\\/]/g, '_')]
-      })
-      if (!uris.length || !this.active) return
-      targetUri = uris[0]
-    } catch (_) {
-      return
-    } finally {
-      this.picking = false
-    }
-
     this.saving = true
+    this.saveCanceled = false
     const cache = context.cacheDir + '/aimo-view-' + util.generateRandomUUID()
     try {
       const dl = api.download(url, cache, 180000)
-      this.cancelDownload = () => dl.cancel()
-      const statusCode = await dl.promise
-      if (!this.active) return
+      this.activeDownload = dl
+      let statusCode = await dl.promise
+      this.activeDownload = undefined
+      if (!this.active || this.saveCanceled) return
+
+      if (statusCode === 401 || statusCode === 403 || statusCode === 404) {
+        try { await fs.unlink(cache) } catch (_) {}
+        const current = await api.get<Attachment>('/attachments/' + encodeURIComponent(file.attachmentId))
+        if (!this.active || this.saveCanceled) return
+        const freshUrl = current?.url ? mediaUrl(current.url) : ''
+        if (!freshUrl) throw new Error()
+        this.urls[idx] = freshUrl
+        this.failed[idx] = false
+        const retryDl = api.download(freshUrl, cache, 180000)
+        this.activeDownload = retryDl
+        statusCode = await retryDl.promise
+        this.activeDownload = undefined
+        if (!this.active || this.saveCanceled) return
+      }
+
       if (statusCode !== 200) throw new Error()
+
+      this.picking = true
+      let targetUri = ''
+      try {
+        const uris = await new picker.DocumentViewPicker(context).save({
+          newFileNames: [file.filename.replace(/[\\/]/g, '_')]
+        })
+        if (!uris.length || !this.active || this.saveCanceled) return
+        targetUri = uris[0]
+      } catch (_) {
+        return
+      } finally {
+        this.picking = false
+      }
+
       const output = await fs.open(targetUri, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
       try {
         await fs.copyFile(cache, output.fd)
@@ -373,13 +467,14 @@ export struct Viewer {
         this.getUIContext().getPromptAction().showToast({ message: '已保存' })
       }
     } catch (err) {
-      if (!(err instanceof RequestCanceled)) {
+      if (!(err instanceof RequestCanceled) && !this.saveCanceled) {
         try {
           if (this.active) this.getUIContext().getPromptAction().showToast({ message: '未能保存附件' })
         } catch (_) {}
       }
     } finally {
-      this.cancelDownload = undefined
+      this.activeDownload = undefined
+      this.picking = false
       this.saving = false
       try { await fs.unlink(cache) } catch (_) {}
     }
@@ -413,31 +508,20 @@ export struct Viewer {
         onErrorRefresh: () => { this.refreshUrl(idx) }
       })
     } else if (item.type.startsWith('video/')) {
-      if (idx === this.index) {
-        Video({ src: this.urls[idx], controller: this.video })
-          .autoPlay(true)
-          .controls(true)
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Contain)
-          .onFullscreenChange((event) => { this.full = event.fullscreen })
-          .onError(() => { this.refreshUrl(idx) })
-      } else {
-        Column({ space: 12 }) {
-          Stack() {
-            SymbolGlyph($r('sys.symbol.play_fill')).fontSize(26).fontColor([Color.White])
+      VideoSlide({
+        url: this.urls[idx],
+        active: idx === this.index,
+        onErrorRefresh: () => { this.refreshUrl(idx) },
+        onFullscreenChange: (full: boolean, exit: () => void) => {
+          if (idx === this.index) {
+            this.full = full
+            this.exitVideoFullscreen = full ? exit : undefined
+          } else if (!full && this.exitVideoFullscreen === exit) {
+            this.full = false
+            this.exitVideoFullscreen = undefined
           }
-          .width(64)
-          .height(64)
-          .borderRadius(32)
-          .backgroundColor('#24FFFFFF')
-          Text(item.filename)
-            .fontSize(14)
-            .fontColor('#CCFFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.padding(24)
-      }
+        }
+      })
     } else if (item.type.startsWith('audio/')) {
       if (idx === this.index) {
         Recording({
@@ -515,7 +599,7 @@ export struct Viewer {
         .enabled(this.saving || (this.currentUrl().length > 0 && !this.failed[this.index]))
         .onClick(() => {
           if (this.saving) {
-            this.cancelDownload?.()
+            this.cancelSave()
           } else {
             this.save()
           }
@@ -543,6 +627,7 @@ export struct Viewer {
       .onChange((idx: number) => {
         this.index = idx
         this.full = false
+        this.exitVideoFullscreen = undefined
         this.swipeDisabled = false
         if (!this.urls[idx] && !this.failed[idx] && !this.loading[idx]) {
           this.refreshUrl(idx)

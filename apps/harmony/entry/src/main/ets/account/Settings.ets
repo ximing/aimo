@@ -33,7 +33,8 @@ export struct Settings {
   @State private profile: User = { uid: '' }
   @State private nickname: string = ''
   @State private photo: string = ''
-  @State private theme: string = ''
+  @StorageLink('app.theme') private theme: string = ''
+  @StorageProp('push.enabled') @Watch('syncPushState') private pushSynced: boolean = false
   @State private push: boolean = false
   @State private busy: string = ''
   @State private version: string = ''
@@ -46,7 +47,8 @@ export struct Settings {
     this.controller.back = () => this.back()
     this.profile = this.user
     this.nickname = this.user.nickname || ''
-    this.theme = readPreference('theme')
+    const savedTheme = readPreference('theme')
+    if (!this.theme && savedTheme) this.theme = savedTheme
     this.push = isPushEnabled(this.user.uid)
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
@@ -61,6 +63,10 @@ export struct Settings {
   aboutToDisappear(): void {
     this.active = false
     this.controller.back = () => {}
+  }
+
+  private syncPushState(): void {
+    if (this.busy !== 'push') this.push = isPushEnabled(this.profile.uid)
   }
 
   private nicknameChanged(): boolean {

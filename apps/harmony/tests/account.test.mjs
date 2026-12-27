@@ -192,3 +192,31 @@ test('401 expiry cancels queued enrollment without issuing authenticated request
   assert.equal(account.isPushEnabled('first'), false)
   assert.deepEqual(account.log.slice(count), ['revoke'])
 })
+
+test('repeated onPageShow syncPush deduplicates unchanged tokens while token rotation still posts', async () => {
+  const account = await fixture()
+  await account.syncPush('first')
+  await account.setPushEnabled('first', true, {})
+  const postsAfterEnable = account.log.filter(e => Array.isArray(e) && e[0] === '/push-devices').length
+  assert.equal(postsAfterEnable, 1)
+
+  // Repeated onPageShow syncPush calls within 60s skip redundant POST /push-devices.
+  await account.syncPush('first')
+  await account.syncPush('first')
+  assert.equal(account.log.filter(e => Array.isArray(e) && e[0] === '/push-devices').length, 1)
+
+  // Explicit token rotation with the same token is also deduplicated.
+  account.watchPushToken({})
+  account.options.rotate('device-1')
+  await account.syncPush('first')
+  assert.equal(account.log.filter(e => Array.isArray(e) && e[0] === '/push-devices').length, 1)
+
+  // Rotating to a genuinely new token still posts to /push-devices.
+  account.options.rotate('device-2')
+  await account.syncPush('first')
+  assert.equal(account.log.filter(e => Array.isArray(e) && e[0] === '/push-devices').length, 2)
+  assert.deepEqual(account.log.filter(e => Array.isArray(e) && e[0] === '/push-devices').at(-1), [
+    '/push-devices', { provider: 'harmonyos', token: 'device-2', previousId: 'row-device-1' }
+  ])
+  account.unwatchPushToken()
+})

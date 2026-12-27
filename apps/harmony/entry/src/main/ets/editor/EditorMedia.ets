@@ -31,6 +31,13 @@ export async function pickFiles(context: common.UIAbilityContext, mode: string, 
     const ext = capture.mediaType === cameraPicker.PickerMediaType.VIDEO ? '.mp4' : '.jpg';
     return [selectedFile(capture.resultUri, 'camera-' + Date.now() + ext)];
   }
+  if (mode === 'ocr-pdf') {
+    const documents = await new picker.DocumentViewPicker(context).select({
+      maxSelectNumber: 1,
+      fileSuffixFilters: ['.pdf']
+    });
+    return documents.map((uri: string) => selectedFile(uri, 'document-' + Date.now() + '.pdf'));
+  }
   if (mode === 'file') {
     const documents = await new picker.DocumentViewPicker(context).select({ maxSelectNumber: limit });
     return documents.map((uri: string) => selectedFile(uri, 'file'));

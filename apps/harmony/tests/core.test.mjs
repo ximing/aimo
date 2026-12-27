@@ -114,6 +114,8 @@ const clientSource = source('core/Api').replace(/^import .* from '@kit.*'$/gm, '
   .replace("'./Protocol'", "'" + protocol + "'")
 const { Client, Unreachable, RequestCanceled, classifyRcpError } = await import(moduleUrl(clientSource + '\nexport {Client}'))
 const { MemCache } = await import(moduleUrl(source('core/Cache')))
+const imageUtilSource = source('core/ImageUtil').replace(/^import .* from '@kit.*'$/gm, '')
+const { computePhotoScale } = await import(moduleUrl(imageUtilSource))
 
 function setup() {
   let stored
@@ -199,16 +201,45 @@ test('a delayed 401 cannot evict a second user', async () => {
   assert.equal(mock.expired, undefined)
 })
 
-test('camera URIs and avatar paths upload a sandbox copy with the correct fields, even on failure', async () => {
+test('picker URIs copy into sandbox and clean up while direct sandbox paths upload in place', async () => {
   const {client, requests, mock, copied, deleted} = setup()
   await client.signIn('fixture')
   await client.upload('/attachments/upload', 'file://media/Photo/1', 'photo.jpg', 'image/jpeg')
   assert.equal(requests[0].content.fields.file.remoteFileName, 'photo.jpg')
+  assert.equal(requests[0].content.fields.file.contentOrPath, '/cache/aimo-upload-file')
   mock.reply = async () => { throw new Error() }
+  await assert.rejects(client.upload('/attachments/upload', 'file://media/Photo/2', 'fail.jpg', 'image/jpeg'), /检查网络/)
   await assert.rejects(client.upload('/user/avatar','/cache/x.jpg','ava.jpg','image/jpeg','avatar'), /检查网络/)
-  assert.equal(requests[1].content.fields.avatar.contentType, 'image/jpeg')
+  assert.equal(requests[2].content.fields.avatar.contentType, 'image/jpeg')
+  assert.equal(requests[2].content.fields.avatar.contentOrPath, '/cache/x.jpg')
   assert.deepEqual(copied, [[12, '/cache/aimo-upload-file'], [12, '/cache/aimo-upload-file']])
-  assert.deepEqual(deleted, ['/cache/aimo-upload-file','/cache/aimo-upload-file'])
+  assert.deepEqual(deleted, ['/cache/aimo-upload-file', '/cache/aimo-upload-file'])
+})
+
+test('bindProfile preserves avatar for fast cold-start restore', async () => {
+  const { client } = setup()
+  await client.signIn('fixture')
+  await client.bindProfile({ uid: 'u1', nickname: 'Alice', email: 'a@example.test', avatar: 'https://m.aimo.plus/ava.png' })
+  const next = new Client()
+  assert.equal(await next.restore(), true)
+  assert.deepEqual(next.restoredUser(), {
+    uid: 'u1', nickname: 'Alice', email: 'a@example.test', avatar: 'https://m.aimo.plus/ava.png'
+  })
+})
+
+test('computePhotoScale preserves OCR width on scrolling screenshots while capping normal photos at 2048', () => {
+  const normal = computePhotoScale(4000, 3000)
+  assert.equal(normal, 2048 / 4000)
+  assert.equal(computePhotoScale(1600, 1200), 1)
+
+  const longShot = computePhotoScale(1260, 12000)
+  const expectedLong = Math.min(1, 1440 / 1260, Math.sqrt(8000000 / (1260 * 12000)))
+  assert.equal(longShot, expectedLong)
+  assert.ok(Math.round(1260 * longShot) >= 900, 'scrolling screenshot width stays readable for OCR')
+  assert.ok(Math.round(1260 * longShot) * Math.round(12000 * longShot) <= 8100000, 'pixel budget stays <= 8MP')
+
+  const wideShort = computePhotoScale(2000, 10000)
+  assert.ok(2000 * wideShort <= 1440 + 1)
 })
 
 test('mobile sign-in exchanges its proof without sending a stale session', async () => {
@@ -271,10 +302,17 @@ test('rcp session is reused across requests, recreated on closed session or repe
   await assert.rejects(client.get('/memos'), Unreachable)
   assert.equal(closed.length, 2)
 
-  // Download streams to destination file and can be canceled.
+  // Download uses its own session so download timeouts never close the API session.
+  mock.reply = async () => ({ statusCode: 200, toString: () => '{"code":0,"data":{"ok":true}}' })
+  await client.get('/memos')
+  const apiSessionId = sessions.at(-1).id
+  assert.equal(closed.includes(apiSessionId), false)
+
   let rejectDownload
   mock.reply = (req) => new Promise((_res, rej) => { rejectDownload = () => rej({ code: 1007900992 }) })
   const handle = client.download('https://m.aimo.plus/a.bin', '/cache/a.bin', 5000)
+  const dlSessionId = sessions.at(-1).id
+  assert.notEqual(dlSessionId, apiSessionId)
   const dlReq = requests.at(-1)
   assert.deepEqual(dlReq.destination, { kind: 'file', file: '/cache/a.bin' })
   assert.equal(dlReq.configuration.transfer.autoRedirect, true)
@@ -283,6 +321,21 @@ test('rcp session is reused across requests, recreated on closed session or repe
   assert.equal(canceled.at(-1), dlReq)
   rejectDownload()
   await assert.rejects(handle.promise, RequestCanceled)
+
+  // Two consecutive download timeouts reset only downloadSession, leaving apiSession intact.
+  mock.reply = async () => { throw { code: 1007900028 } }
+  await assert.rejects(client.download('https://m.aimo.plus/b.bin', '/cache/b.bin').promise, Unreachable)
+  await assert.rejects(client.download('https://m.aimo.plus/c.bin', '/cache/c.bin').promise, Unreachable)
+  assert.equal(closed.includes(dlSessionId), true)
+  assert.equal(closed.includes(apiSessionId), false)
+
+  // closeSession() closes both API and download sessions.
+  mock.reply = async () => ({ statusCode: 200, toString: () => '' })
+  await client.download('https://m.aimo.plus/d.bin', '/cache/d.bin').promise
+  const dlSession2 = sessions.at(-1).id
+  client.closeSession()
+  assert.equal(closed.includes(apiSessionId), true)
+  assert.equal(closed.includes(dlSession2), true)
 })
 
 test('MemCache scopes by owner, honors TTL, supports prefix invalidation and clear', async () => {
@@ -306,4 +359,143 @@ test('MemCache scopes by owner, honors TTL, supports prefix invalidation and cle
   cache.set('k', 'v', 60000)
   cache.clear()
   assert.equal(cache.get('k'), undefined)
+})
+
+test('AudioPlayer serializes native ops, ignores stale callbacks, guards createAVPlayer leaks, resets on completed, and stops when toggled while loading', async () => {
+  const storage = new Map()
+  const prevAppStorage = globalThis.AppStorage
+  const prevMedia = globalThis.media
+  const prevAudio = globalThis.audio
+  globalThis.AppStorage = { setOrCreate: (k, v) => storage.set(k, v) }
+  globalThis.audio = { InterruptHint: { INTERRUPT_HINT_PAUSE: 1, INTERRUPT_HINT_STOP: 2 } }
+  const created = []
+  let activeOps = 0
+  let maxConcurrentOps = 0
+  let releaseCreate = null
+  let createStarted = null
+  const makePlayer = (id) => {
+    const listeners = {}
+    let urlVal = ''
+    const p = {
+      id,
+      state: 'idle',
+      events: [],
+      on: (ev, fn) => { listeners[ev] = fn },
+      emit: (ev, arg) => listeners[ev]?.(arg),
+      get url() { return urlVal },
+      set url(v) {
+        urlVal = v
+        p.events.push('url:' + v)
+        p.state = 'initialized'
+      },
+      prepare: async () => {
+        activeOps++; maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
+        p.events.push('prepare')
+        await new Promise(r => setTimeout(r, 5))
+        p.state = 'prepared'
+        activeOps--
+      },
+      play: async () => {
+        activeOps++; maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
+        p.events.push('play')
+        await new Promise(r => setTimeout(r, 5))
+        p.state = 'playing'
+        activeOps--
+      },
+      pause: async () => {
+        activeOps++; maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
+        p.events.push('pause')
+        p.state = 'paused'
+        activeOps--
+      },
+      reset: async () => {
+        activeOps++; maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
+        p.events.push('reset')
+        await new Promise(r => setTimeout(r, 5))
+        if (p.failReset) { p.state = 'error'; activeOps--; throw new Error('reset failed') }
+        p.state = 'idle'
+        activeOps--
+      },
+      release: async () => {
+        activeOps++; maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
+        p.events.push('release')
+        p.state = 'released'
+        activeOps--
+      }
+    }
+    created.push(p)
+    return p
+  }
+  globalThis.media = {
+    createAVPlayer: async () => {
+      if (createStarted) {
+        const notify = createStarted
+        createStarted = null
+        notify()
+      }
+      if (releaseCreate) {
+        const wait = releaseCreate
+        releaseCreate = null
+        await wait
+      }
+      return makePlayer(created.length + 1)
+    }
+  }
+  const audioSrc = source('core/AudioPlayer')
+    .replace(/^import .* from '@kit.*'$/gm, '')
+    .replace(/^import .* from '\.\/Api'$/gm, 'const api = { get: async () => ({ url: "https://m.aimo.plus/fresh.m4a" }) }')
+    .replace(/^import .* from '\.\/Models'$/gm, '')
+    .replace("'./Protocol'", "'" + protocol + "'")
+  const { audioPlayer } = await import(moduleUrl(audioSrc))
+  try {
+    // 1. release() while createAVPlayer() is pending immediately releases the leaked instance.
+    let unblockCreate
+    const creating = new Promise(r => { createStarted = r })
+    releaseCreate = new Promise(r => { unblockCreate = r })
+    const pPending = audioPlayer.toggle('a1', 'https://m.aimo.plus/a1.m4a')
+    await creating
+    audioPlayer.release()
+    unblockCreate()
+    await pPending
+    assert.equal(created.length, 1)
+    assert.equal(created[0].state, 'released')
+    assert.equal(storage.get('audio.state'), 'idle')
+
+    // 2. Toggle while loading cancels/stops instead of restarting.
+    const t1 = audioPlayer.toggle('a2', 'https://m.aimo.plus/a2.m4a')
+    assert.equal(storage.get('audio.activeId'), 'a2')
+    assert.equal(storage.get('audio.state'), 'loading')
+    await audioPlayer.toggle('a2', 'https://m.aimo.plus/a2.m4a')
+    await t1
+    assert.equal(storage.get('audio.activeId'), '')
+    assert.equal(storage.get('audio.state'), 'idle')
+
+    // 3. Normal playback -> completed resets player to release decoder buffers.
+    await audioPlayer.toggle('a3', 'https://m.aimo.plus/a3.m4a')
+    const player = created.at(-1)
+    player.emit('stateChange', 'playing')
+    assert.equal(storage.get('audio.state'), 'playing')
+    player.emit('stateChange', 'completed')
+    assert.equal(storage.get('audio.state'), 'idle')
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(player.events.at(-1), 'reset')
+
+    // 4. Stale error callback after boundToken cleared is ignored.
+    player.emit('error')
+    assert.equal(storage.get('audio.state'), 'idle')
+
+    // 5. Reset failure / error state releases and recreates AVPlayer.
+    player.state = 'playing'
+    player.failReset = true
+    await audioPlayer.toggle('a4', 'https://m.aimo.plus/a4.m4a')
+    assert.equal(player.state, 'released')
+    assert.equal(created.length, 3)
+    assert.equal(maxConcurrentOps, 1)
+    audioPlayer.release()
+    await new Promise(r => setTimeout(r, 10))
+  } finally {
+    globalThis.AppStorage = prevAppStorage
+    globalThis.media = prevMedia
+    globalThis.audio = prevAudio
+  }
 })

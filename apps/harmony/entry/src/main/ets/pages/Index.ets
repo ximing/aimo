@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit'
-import { api, Unreachable } from '../core/Api'
+import { api } from '../core/Api'
 import { audioPlayer } from '../core/AudioPlayer'
 import { memCache } from '../core/Cache'
 import { offline } from '../core/Offline'
@@ -25,6 +25,11 @@ struct Index {
   private needsClear: boolean = false
 
   aboutToAppear(): void {
+    try {
+      const ui = this.getUIContext()
+      ui.setImageCacheCount(100)
+      ui.setImageRawDataCacheSize(32 * 1024 * 1024)
+    } catch (_) {}
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
     api.init(ctx.cacheDir, () => this.logout(true), ctx.filesDir)
     this.restore()
@@ -54,22 +59,41 @@ struct Index {
     this.failure = ''
     try {
       if (await api.restore()) {
-        const profile = await api.get<User>('/user/info')
-        if (!profile?.uid) throw new Error('账户信息不完整')
-        if (generation === this.generation) this.enter(profile)
+        if (generation !== this.generation) return
+        const cached = api.restoredUser()
+        if (cached) {
+          this.enter(cached, true)
+          syncPush(cached.uid).catch(() => {})
+          this.refreshProfile(generation, cached.uid)
+        } else {
+          const profile = await api.get<User>('/user/info')
+          if (!profile?.uid) throw new Error('账户信息不完整')
+          if (generation === this.generation) this.enter(profile)
+        }
       } else if (generation === this.generation) {
         await clearWidgets(this.context())
       }
     } catch (err) {
       if (generation !== this.generation) return
       const previous = api.restoredUser()
-      if (err instanceof Unreachable && previous) {
+      if (previous) {
         this.enter(previous, true)
       } else {
         this.failure = errorText(err as Error)
       }
     } finally {
       if (generation === this.generation) this.loading = false
+    }
+  }
+
+  private async refreshProfile(generation: number, uid: string): Promise<void> {
+    try {
+      const profile = await api.get<User>('/user/info')
+      if (generation !== this.generation || !profile?.uid || profile.uid !== uid) return
+      this.user = profile
+      api.bindProfile(profile).catch(() => {})
+    } catch (_) {
+      // Transient errors keep the cached offline session active; 401 triggers api's expired callback.
     }
   }
 
@@ -87,7 +111,10 @@ struct Index {
     this.enter(user)
     try {
       const full = await api.get<User>('/user/info')
-      if (generation === this.generation && full.uid === user.uid) this.user = full
+      if (generation === this.generation && full.uid === user.uid) {
+        this.user = full
+        api.bindProfile(full).catch(() => {})
+      }
     } catch (_) {}
   }
 

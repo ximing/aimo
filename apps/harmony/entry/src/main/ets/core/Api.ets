@@ -70,6 +70,8 @@ class Client {
   private expired: () => void = () => {}
   private session?: rcp.Session = undefined
   private consecutiveTimeouts: number = 0
+  private downloadSession?: rcp.Session = undefined
+  private downloadConsecutiveTimeouts: number = 0
 
   private getSession(): rcp.Session {
     if (!this.session) {
@@ -84,16 +86,38 @@ class Client {
   }
 
   private resetSession(): void {
-    this.closeSession()
-  }
-
-  closeSession(): void {
     const current = this.session
     this.session = undefined
     this.consecutiveTimeouts = 0
     if (current) {
       try { current.close() } catch (_) {}
     }
+  }
+
+  private getDownloadSession(): rcp.Session {
+    if (!this.downloadSession) {
+      try {
+        this.downloadSession = rcp.createSession()
+      } catch (err) {
+        throw classifyRcpError(err as Object)
+      }
+      this.downloadConsecutiveTimeouts = 0
+    }
+    return this.downloadSession
+  }
+
+  private resetDownloadSession(): void {
+    const current = this.downloadSession
+    this.downloadSession = undefined
+    this.downloadConsecutiveTimeouts = 0
+    if (current) {
+      try { current.close() } catch (_) {}
+    }
+  }
+
+  closeSession(): void {
+    this.resetSession()
+    this.resetDownloadSession()
   }
 
   private handleFetchError(err: Object, session: rcp.Session): void {
@@ -107,6 +131,20 @@ class Client {
       }
     } else if (this.session === session) {
       this.consecutiveTimeouts = 0
+    }
+  }
+
+  private handleDownloadError(err: Object, session: rcp.Session): void {
+    const code = err ? (err as BusinessError).code : undefined
+    if (code === 1007900993) {
+      if (this.downloadSession === session) this.resetDownloadSession()
+    } else if (code === 1007900028) {
+      if (this.downloadSession === session) {
+        this.downloadConsecutiveTimeouts++
+        if (this.downloadConsecutiveTimeouts >= 2) this.resetDownloadSession()
+      }
+    } else if (this.downloadSession === session) {
+      this.downloadConsecutiveTimeouts = 0
     }
   }
 
@@ -186,7 +224,7 @@ class Client {
   async bindProfile(user: User): Promise<void> {
     const generation = this.generation
     if (!user.uid || !this.token) throw new Error('登录信息不完整')
-    const account: User = { uid: user.uid, nickname: user.nickname, email: user.email }
+    const account: User = { uid: user.uid, nickname: user.nickname, email: user.email, avatar: user.avatar }
     const session: BoundSession = { token: this.token, user: account }
     await this.serialize(async () => {
       if (generation === this.generation) await this.store(JSON.stringify(session))
@@ -272,28 +310,28 @@ class Client {
     req.configuration = {
       transfer: { autoRedirect: true, timeout: { connectMs: 12000, transferMs: timeoutMs } }
     }
-    let session = this.getSession()
+    let session = this.getDownloadSession()
     let canceled = false
     const run = async (): Promise<number> => {
       try {
         const response = await session.fetch(req)
-        if (this.session === session) this.consecutiveTimeouts = 0
+        if (this.downloadSession === session) this.downloadConsecutiveTimeouts = 0
         return response.statusCode
       } catch (err) {
         const code = err ? (err as BusinessError).code : undefined
         if (code === 1007900993 && !canceled) {
-          if (this.session === session) this.resetSession()
-          session = this.getSession()
+          if (this.downloadSession === session) this.resetDownloadSession()
+          session = this.getDownloadSession()
           try {
             const response = await session.fetch(req)
-            if (this.session === session) this.consecutiveTimeouts = 0
+            if (this.downloadSession === session) this.downloadConsecutiveTimeouts = 0
             return response.statusCode
           } catch (retryErr) {
-            this.handleFetchError(retryErr as Object, session)
+            this.handleDownloadError(retryErr as Object, session)
             throw classifyRcpError(retryErr as Object)
           }
         }
-        this.handleFetchError(err as Object, session)
+        this.handleDownloadError(err as Object, session)
         throw classifyRcpError(err as Object)
       }
     }
@@ -314,32 +352,40 @@ class Client {
 
   async upload<T>(path: string, uri: string, filename: string, mime: string, field: string = 'file'): Promise<T> {
     const generation = this.generation
-    // Picker URIs are capabilities, not filesystem paths. Copy via the open descriptor and stream from disk.
-    const copy = this.cache + '/aimo-upload-' + util.generateRandomUUID()
+    const isDirectPath = uri.startsWith('/')
+    let uploadPath = uri
+    let tempCopy = ''
     try {
-      try {
-        const source = await fs.open(uri, fs.OpenMode.READ_ONLY)
+      if (!isDirectPath) {
+        // Picker URIs are capabilities, not filesystem paths. Copy via the open descriptor and stream from disk.
+        tempCopy = this.cache + '/aimo-upload-' + util.generateRandomUUID()
         try {
-          await fs.copyFile(source.fd, copy)
-        } finally {
-          await fs.close(source)
+          const source = await fs.open(uri, fs.OpenMode.READ_ONLY)
+          try {
+            await fs.copyFile(source.fd, tempCopy)
+          } finally {
+            await fs.close(source)
+          }
+        } catch (_) {
+          throw new Error('无法读取附件，请确认可用空间并重新选择')
         }
-      } catch (_) {
-        throw new Error('无法读取附件，请确认可用空间并重新选择')
+        uploadPath = tempCopy
       }
       if (generation !== this.generation) throw new Error('会话已切换')
       const file: rcp.FormFieldFileValue = {
-        contentOrPath: copy, contentType: mime || 'application/octet-stream',
+        contentOrPath: uploadPath, contentType: mime || 'application/octet-stream',
         remoteFileName: filename.replace(/[\r\n"\\/]/g, '_')
       }
       const fields: rcp.MultipartFormFields = {}
       fields[field] = file
       return await this.send<T>(path, 'POST', undefined, new rcp.MultipartForm(fields))
     } finally {
-      try {
-        await fs.unlink(copy)
-      } catch (_) {
-        // A denied selection may not have produced a file.
+      if (tempCopy) {
+        try {
+          await fs.unlink(tempCopy)
+        } catch (_) {
+          // A denied selection may not have produced a file.
+        }
       }
     }
   }

@@ -24,6 +24,9 @@ let generation: number = 0
 let activeOwner: string = ''
 let activeRefresh: Promise<void> | undefined
 let publication: Promise<void> = Promise.resolve()
+let lastSyncedUid: string = ''
+let lastSyncedDay: string = ''
+let lastSyncedAt: number = 0
 
 async function installedCards(): Promise<InstalledCard[]> {
   try {
@@ -78,6 +81,9 @@ async function sync(context: common.UIAbilityContext, uid: string, version: numb
   let summary = readSummary(context)
   const changed = summary.owner !== uid
   if (changed) {
+    lastSyncedUid = ''
+    lastSyncedDay = ''
+    lastSyncedAt = 0
     summary = emptySummary()
     saveSummary(context, summary)
   }
@@ -93,11 +99,26 @@ async function sync(context: common.UIAbilityContext, uid: string, version: numb
   const next: DailySummary = { day: summary.day, owner: uid, picks: results[0], history: results[1] }
   saveSummary(context, next)
   await publish(version, cards, next)
+  if (generation === version) {
+    lastSyncedUid = uid
+    lastSyncedDay = summary.day
+    lastSyncedAt = Date.now()
+  }
 }
 
-export function refreshWidgets(context: common.UIAbilityContext, uid: string): Promise<void> {
+export function refreshWidgets(context: common.UIAbilityContext, uid: string, force: boolean = false): Promise<void> {
   if (!uid) return clearWidgets(context)
-  if (activeOwner === uid && activeRefresh) return activeRefresh
+  if (uid !== lastSyncedUid) {
+    lastSyncedUid = ''
+    lastSyncedDay = ''
+    lastSyncedAt = 0
+  }
+  if (!force) {
+    if (activeOwner === uid && activeRefresh) return activeRefresh
+    if (uid === lastSyncedUid && dayKey() === lastSyncedDay && Date.now() - lastSyncedAt < 60000) {
+      return Promise.resolve()
+    }
+  }
   activeOwner = uid
   const version = ++generation
   activeRefresh = sync(context, uid, version).catch(() => {}).finally(() => {
@@ -110,6 +131,9 @@ export async function clearWidgets(context: common.UIAbilityContext): Promise<vo
   const version = ++generation
   activeRefresh = undefined
   activeOwner = ''
+  lastSyncedUid = ''
+  lastSyncedDay = ''
+  lastSyncedAt = 0
   const blank = emptySummary()
   saveSummary(context, blank)
   await publish(version, await installedCards(), blank)

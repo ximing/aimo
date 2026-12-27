@@ -173,3 +173,38 @@ test('editor uses 500ms async autosave debounce and keeps editing non-blocking d
   assert.match(editorSrc, /!this\.recognizing/)
   assert.match(editorSrc, /正在识别文字，请等待完成或点停止等待后保存/)
 })
+
+test('editor cancels active recognition on removeFile, guards text append, supports PDF OCR and video badge', () => {
+  const editorSrc = source('Editor')
+  assert.match(editorSrc, /@State private recognizingKey: string = ''/)
+  assert.match(editorSrc, /if \(this\.recognizing && this\.recognizingKey === file\.key\)/)
+  assert.match(editorSrc, /this\.recognizeGeneration\+\+;[\s\S]*this\.recognizing = false;[\s\S]*this\.recognizingKey = '';/)
+  assert.match(editorSrc, /if \(active\(\) && this\.files\.some\(\(entry: DraftFile\) => entry\.key === file\.key\)\)/)
+  assert.match(editorSrc, /选择 PDF 文件/)
+  assert.match(editorSrc, /'ocr-pdf'/)
+  assert.match(editorSrc, /file\.mime === 'application\/pdf'/)
+  assert.match(editorSrc, /file\.mime\.startsWith\('video\/'\)/)
+  assert.match(editorSrc, /sys\.symbol\.play_fill/)
+})
+
+test('metadata deduplicates tags case-insensitively, picks category color and invalidates cache', () => {
+  const metaSrc = source('Metadata')
+  assert.match(metaSrc, /import \{ memCache \} from '\.\.\/core\/Cache'/)
+  assert.match(metaSrc, /memCache\.invalidate\('categories'\)/)
+  assert.match(metaSrc, /#22c55e/)
+  assert.match(metaSrc, /color: this\.categoryColor/)
+  assert.match(metaSrc, /t\.toLowerCase\(\) === name\.toLowerCase\(\)/)
+  assert.match(metaSrc, /t\.toLowerCase\(\) === tag\.name\.toLowerCase\(\)/)
+})
+
+test('viewer uses per-slide VideoSlide, edge-unlocks Photo, and downloads before DocumentViewPicker', () => {
+  const viewerSrc = source('../pages/Viewer')
+  assert.match(viewerSrc, /struct VideoSlide/)
+  assert.doesNotMatch(viewerSrc, /private readonly video: VideoController/)
+  assert.match(viewerSrc, /private exitVideoFullscreen\?: \(\) => void/)
+  assert.match(viewerSrc, /aboutToDisappear\(\): void \{\s*this\.onSwipeLock\(false\)/)
+  assert.match(viewerSrc, /Math\.abs\(rawX\) > limitX \+ 12/)
+  assert.match(viewerSrc, /statusCode === 401 \|\| statusCode === 403 \|\| statusCode === 404/)
+  const saveFn = viewerSrc.slice(viewerSrc.indexOf('private async save()'))
+  assert.ok(saveFn.indexOf('api.download(') < saveFn.indexOf('DocumentViewPicker'), 'download must precede DocumentViewPicker')
+})

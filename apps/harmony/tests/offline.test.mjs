@@ -311,3 +311,33 @@ test('remember and copy use async fs primitives cleanly when available', async (
     fs.stat = prev.stat
   }
 })
+
+test('async recent cache writes abort when epoch changes during logout/re-login', async () => {
+  const prev = { write: fs.write, fsync: fs.fsync, rename: fs.rename }
+  let releaseWrite
+  let writeStarted
+  const writing = new Promise(resolve => { writeStarted = resolve })
+  fs.write = async (fd, buf) => {
+    writeStarted()
+    await new Promise(resolve => { releaseWrite = resolve })
+    return disk.writeSync(fd, Buffer.from(buf))
+  }
+  fs.fsync = async fd => disk.fsyncSync(fd)
+  fs.rename = async (a, b) => disk.renameSync(a, b)
+  try {
+    offline.remember([memo('stale-before-logout', 10)])
+    await writing
+    offline.close()
+    reopen()
+    releaseWrite()
+    await offline.writeQueue
+    reopen()
+    assert.equal(offline.cached('stale-before-logout'), undefined)
+    const dir = join(folder, 'memos-alice')
+    assert.equal(disk.readdirSync(dir).some(f => f.endsWith('.tmp')), false)
+  } finally {
+    fs.write = prev.write
+    fs.fsync = prev.fsync
+    fs.rename = prev.rename
+  }
+})

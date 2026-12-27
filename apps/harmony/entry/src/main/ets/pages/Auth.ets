@@ -29,6 +29,7 @@ export struct Auth {
   @State private confirm: string = ''
   @State private name: string = ''
   @State private busy: boolean = false
+  @State private busyMode: string = ''
   @State private error: string = ''
   @State private notice: string = ''
 
@@ -79,9 +80,14 @@ export struct Auth {
     this.unified(code)
   }
 
+  private focusField(id: string): void {
+    try { this.getUIContext().getFocusController().requestFocus(id) } catch (_) {}
+  }
+
   private async unified(code: string): Promise<void> {
     if (this.busy || this.signup) return
     this.busy = true
+    this.busyMode = 'unified'
     this.error = ''
     this.password = ''
     try {
@@ -108,6 +114,7 @@ export struct Auth {
       this.error = code ? '登录码无效、已过期或连接失败，请重新登录' : (err as Error).message
     } finally {
       this.busy = false
+      this.busyMode = ''
       this.receiveSignIn()
     }
   }
@@ -116,15 +123,16 @@ export struct Auth {
     if (this.busy) return
     this.error = ''
     this.notice = ''
-    if (!this.email.trim() || !this.password) {
+    if (!this.email.trim() || !this.password.trim()) {
       this.error = '请输入邮箱和密码'
       return
     }
-    if (this.signup && (this.password !== this.confirm || this.password.length < 6)) {
+    if (this.signup && (this.password !== this.confirm || this.password.trim().length < 6)) {
       this.error = this.password !== this.confirm ? '两次输入的密码不一致' : '密码至少需要 6 位'
       return
     }
     this.busy = true
+    this.busyMode = 'email'
     try {
       const body: Credentials = { email: this.email.trim(), password: this.password }
       if (this.signup) {
@@ -143,6 +151,7 @@ export struct Auth {
       this.error = errorText(err as Error)
     } finally {
       this.busy = false
+      this.busyMode = ''
     }
   }
 
@@ -255,7 +264,7 @@ export struct Auth {
               if (!this.signup) {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 8 }) {
-                    if (this.busy && !this.email.trim()) {
+                    if (this.busyMode === 'unified') {
                       LoadingProgress().width(16).height(16).color(Color.White)
                     }
                     Text('使用统一账号登录')
@@ -279,6 +288,7 @@ export struct Auth {
               }
 
               TextInput({ placeholder: '邮箱地址', text: this.email })
+                .id('auth-email')
                 .type(InputType.Email)
                 .height(ASize.field)
                 .fontSize(15)
@@ -286,9 +296,13 @@ export struct Auth {
                 .placeholderColor($r('app.color.muted'))
                 .backgroundColor($r('app.color.surface_muted'))
                 .borderRadius(ARadius.md)
+                .enterKeyType(EnterKeyType.Next)
+                .enabled(!this.busy)
                 .onChange((value: string) => this.email = value)
+                .onSubmit(() => this.focusField('auth-password'))
 
               TextInput({ placeholder: '密码', text: this.password })
+                .id('auth-password')
                 .type(InputType.Password)
                 .height(ASize.field)
                 .fontSize(15)
@@ -296,11 +310,17 @@ export struct Auth {
                 .placeholderColor($r('app.color.muted'))
                 .backgroundColor($r('app.color.surface_muted'))
                 .borderRadius(ARadius.md)
+                .enterKeyType(this.signup ? EnterKeyType.Next : EnterKeyType.Done)
+                .enabled(!this.busy)
                 .onChange((value: string) => this.password = value)
-                .onSubmit(() => { if (!this.signup) this.submit() })
+                .onSubmit(() => {
+                  if (this.signup) this.focusField('auth-confirm')
+                  else this.submit()
+                })
 
               if (this.signup) {
                 TextInput({ placeholder: '确认密码', text: this.confirm })
+                  .id('auth-confirm')
                   .type(InputType.Password)
                   .height(ASize.field)
                   .fontSize(15)
@@ -308,16 +328,23 @@ export struct Auth {
                   .placeholderColor($r('app.color.muted'))
                   .backgroundColor($r('app.color.surface_muted'))
                   .borderRadius(ARadius.md)
+                  .enterKeyType(EnterKeyType.Next)
+                  .enabled(!this.busy)
                   .onChange((value: string) => this.confirm = value)
+                  .onSubmit(() => this.focusField('auth-name'))
 
                 TextInput({ placeholder: '昵称（可选）', text: this.name })
+                  .id('auth-name')
                   .height(ASize.field)
                   .fontSize(15)
                   .fontColor($r('app.color.ink'))
                   .placeholderColor($r('app.color.muted'))
                   .backgroundColor($r('app.color.surface_muted'))
                   .borderRadius(ARadius.md)
+                  .enterKeyType(EnterKeyType.Done)
+                  .enabled(!this.busy)
                   .onChange((value: string) => this.name = value)
+                  .onSubmit(() => this.submit())
               }
 
               if (this.error || this.notice) {
@@ -336,11 +363,11 @@ export struct Auth {
 
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 6 }) {
-                  if (this.busy && !!this.email.trim()) {
+                  if (this.busyMode === 'email') {
                     LoadingProgress().width(16).height(16)
                       .color(this.signup ? Color.White : $r('app.color.link'))
                   }
-                  Text(this.busy ? '请稍候…' : this.signup ? '创建账户' : '邮箱登录')
+                  Text(this.busyMode === 'email' ? '请稍候…' : this.signup ? '创建账户' : '邮箱登录')
                     .fontSize(15)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.signup ? Color.White : $r('app.color.link'))

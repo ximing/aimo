@@ -341,3 +341,31 @@ test('writeAsync coalesces rapid autosaves, cleans removed files, and yields to 
     io.write = origWrite
   }
 })
+
+test('sync clear right before commit never lets drainAsync resurrect the draft or leak temp files', async t => {
+  const dir = folder(t)
+  const store = new DraftStore(dir, 'user')
+  store.write({ ...form(), content: 'initial' })
+
+  const origClose = io.close
+  let releaseClose
+  let closeStarted
+  const closing = new Promise(resolve => { closeStarted = resolve })
+  io.close = async file => {
+    closeStarted()
+    await new Promise(resolve => { releaseClose = resolve })
+    return origClose(file)
+  }
+  try {
+    const inFlight = store.writeAsync({ ...form(), content: 'should-not-resurrect' })
+    await closing
+    // Sync clear runs while drainAsync is suspended at its final await (fs.close) before renameSync.
+    store.clear([])
+    releaseClose()
+    await inFlight
+    assert.equal(new DraftStore(dir, 'user').read(), undefined)
+    assert.deepEqual(readdirSync(join(dir, 'aimo-drafts-user')), [])
+  } finally {
+    io.close = origClose
+  }
+})

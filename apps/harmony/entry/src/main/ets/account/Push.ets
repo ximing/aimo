@@ -22,6 +22,21 @@ interface ServiceStatus {
 let sessionUid: string = ''
 let generation: number = 0
 let pending: Promise<void> = Promise.resolve()
+let lastPostedUid: string = ''
+let lastPostedToken: string = ''
+let lastSyncAt: number = 0
+
+function clearLastPosted(): void {
+  lastPostedUid = ''
+  lastPostedToken = ''
+  lastSyncAt = 0
+}
+
+function publishPushEnabled(uid: string): void {
+  try {
+    AppStorage.setOrCreate('push.enabled', isPushEnabled(uid))
+  } catch (_) {}
+}
 
 // Serialize enrollment, token rotation and logout. A delayed callback may arrive
 // after account expiry, so check the generation before each authenticated write.
@@ -81,6 +96,11 @@ async function register(uid: string, version: number, newToken: string): Promise
   }
   if (version !== generation || uid !== sessionUid) return
   if (!token) throw new Error('设备暂时无法接收推送')
+  if (uid === lastPostedUid && token === lastPostedToken && previousId) {
+    lastSyncAt = Date.now()
+    publishPushEnabled(uid)
+    return
+  }
   const request: Registration = { provider: 'harmonyos', token: token, previousId: previousId }
   const device = await api.post<Device>('/push-devices', request)
   if (version !== generation || uid !== sessionUid) return
@@ -96,13 +116,23 @@ async function register(uid: string, version: number, newToken: string): Promise
       throw new Error('无法保存本机推送设置')
     }
   }
+  lastPostedUid = uid
+  lastPostedToken = token
+  lastSyncAt = Date.now()
+  publishPushEnabled(uid)
 }
 
 async function unregister(uid: string): Promise<void> {
   const id = registrationId(uid)
-  if (!id) return
+  if (!id) {
+    clearLastPosted()
+    publishPushEnabled(uid)
+    return
+  }
   await api.delete<Object>('/push-devices/harmonyos/' + encodeURIComponent(id))
+  clearLastPosted()
   await writePreference(DEVICE, '')
+  publishPushEnabled(uid)
   await revokeToken()
 }
 
@@ -142,6 +172,9 @@ function refreshToken(token: string): Promise<void> {
       if (version === generation) await unregister(uid)
       return
     }
+    if (!token && uid === lastPostedUid && lastPostedToken && Date.now() - lastSyncAt < 60000) {
+      return
+    }
     if (version === generation) await register(uid, version, token)
   })
 }
@@ -150,9 +183,11 @@ export async function syncPush(uid: string = sessionUid): Promise<void> {
   if (sessionUid !== uid) {
     const saved = savedDevice()
     if (sessionUid || (saved && saved.uid !== uid)) expirePush()
+    clearLastPosted()
     generation++
     sessionUid = uid
   }
+  publishPushEnabled(uid)
   await refreshToken('')
 }
 
@@ -163,24 +198,31 @@ export async function removePush(): Promise<void> {
     if (!uid || version !== generation) return
     sessionUid = ''
     generation++
+    clearLastPosted()
     try {
       await unregister(uid)
     } catch {
       // A stale id must not silently re-enable notifications on the next login.
       await revokeToken()
       await writePreference(DEVICE, '')
+      publishPushEnabled('')
       throw new Error('未能确认推送解绑，请在系统设置中关闭 Aimo 通知')
     }
+    publishPushEnabled('')
   })
 }
 
 export function expirePush(): void {
   sessionUid = ''
   generation++
+  clearLastPosted()
   if (savedDevice()) {
     writePreference(DEVICE, '').catch(() => {})
     enqueue(revokeToken).catch(() => {})
   }
+  try {
+    AppStorage.setOrCreate('push.enabled', false)
+  } catch (_) {}
 }
 
 function tokenUpdated(token: string): void {

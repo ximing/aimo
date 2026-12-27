@@ -105,6 +105,7 @@ export class DraftStore {
   private baseTime: number;
   private previous: DraftFile[] = [];
   private writeSeq: number = 0;
+  private cleared: boolean = false;
   private pendingWrite?: PendingAsyncWrite = undefined;
   private draining: boolean = false;
   private activeFiles: DraftFile[] = [];
@@ -197,6 +198,7 @@ export class DraftStore {
   }
 
   write(values: EditorValues): void {
+    this.cleared = false;
     this.writeSeq++;
     const entry = this.buildSnapshot(values);
     const temp = this.dir + '/' + util.generateRandomUUID() + '.tmp';
@@ -225,6 +227,7 @@ export class DraftStore {
   }
 
   writeAsync(values: EditorValues): Promise<void> {
+    this.cleared = false;
     const seq = ++this.writeSeq;
     const serialized = JSON.stringify(this.buildSnapshot(values));
     const files = values.files.slice();
@@ -253,7 +256,7 @@ export class DraftStore {
       while (this.pendingWrite) {
         const job = this.pendingWrite;
         this.pendingWrite = undefined;
-        if (job.seq !== this.writeSeq) {
+        if (job.seq !== this.writeSeq || this.cleared) {
           if (this.pendingWrite) {
             for (const f of job.files) this.coalescedFiles.push(f);
           }
@@ -267,7 +270,7 @@ export class DraftStore {
           if (!fs.accessSync(this.dir)) fs.mkdirSync(this.dir, true);
           const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
           try {
-            if (job.seq === this.writeSeq) {
+            if (job.seq === this.writeSeq && !this.cleared) {
               const bytes = new util.TextEncoder().encodeInto(job.serialized);
               const count = await fs.write(file.fd, bytes.buffer);
               if (count !== bytes.byteLength) throw new Error('未能完整保存草稿');
@@ -275,26 +278,26 @@ export class DraftStore {
           } finally {
             await fs.close(file);
           }
-          if (job.seq !== this.writeSeq) {
+          if (job.seq !== this.writeSeq || this.cleared) {
             this.activeFiles = [];
             if (this.pendingWrite) {
               for (const f of job.files) this.coalescedFiles.push(f);
             }
-            try { await fs.unlink(temp); } catch { remove(temp); }
+            remove(temp);
             job.resolves.forEach((fn: () => void) => fn());
             continue;
           }
-          await fs.rename(temp, this.path);
+          fs.renameSync(temp, this.path);
           wrote = true;
         } catch (error) {
           this.activeFiles = [];
-          try { await fs.unlink(temp); } catch { remove(temp); }
+          remove(temp);
           const failure = new Error('草稿写入失败，请检查本机存储空间');
           job.rejects.forEach((fn: (err: Error) => void) => fn(failure));
           continue;
         }
         this.activeFiles = [];
-        if (wrote && job.seq === this.writeSeq) {
+        if (wrote && job.seq === this.writeSeq && !this.cleared) {
           const prior = this.previous.concat(this.coalescedFiles);
           this.coalescedFiles = [];
           for (const old of prior) {
@@ -314,6 +317,7 @@ export class DraftStore {
   }
 
   clear(files: DraftFile[]): void {
+    this.cleared = true;
     this.writeSeq++;
     const prior = this.collectPriorFiles();
     try {

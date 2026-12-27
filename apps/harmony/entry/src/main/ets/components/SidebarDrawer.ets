@@ -1,3 +1,4 @@
+import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { User } from '../core/Models'
 import { mediaUrl } from '../core/Protocol'
 import { changeTheme, readPreference } from '../account/Preferences'
@@ -13,20 +14,30 @@ export struct SidebarContent {
   onNavigate: (route: string) => void = () => {}
   onShortcuts?: () => void
   onLogout: () => void = () => {}
-  @State private theme: string = ''
+  @StorageLink('app.theme') private theme: string = ''
 
   aboutToAppear(): void {
-    this.theme = readPreference('theme')
+    const saved = readPreference('theme')
+    if (!this.theme && saved) this.theme = saved
+  }
+
+  private isDarkActive(): boolean {
+    if (this.theme === 'dark') return true
+    if (this.theme === 'light') return false
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined
+      return context?.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    } catch (_) {
+      return false
+    }
   }
 
   private nextTheme(): string {
-    return this.theme === 'dark' ? 'light' : 'dark'
+    return this.isDarkActive() ? 'light' : 'dark'
   }
 
   private themeLabel(): string {
-    if (this.theme === 'dark') return '切换到浅色'
-    if (this.theme === 'light') return '切换到深色'
-    return '深色模式'
+    return this.isDarkActive() ? '切换到浅色' : '切换到深色'
   }
 
   private async toggleTheme(): Promise<void> {
@@ -131,7 +142,7 @@ export struct SidebarContent {
             this.navRow('settings', '设置', $r('sys.symbol.gearshape'))
 
             Row({ space: 12 }) {
-              SymbolGlyph(this.theme === 'dark' ? $r('sys.symbol.sun_max') : $r('sys.symbol.moon'))
+              SymbolGlyph(this.isDarkActive() ? $r('sys.symbol.sun_max') : $r('sys.symbol.moon'))
                 .fontSize(19)
                 .fontColor([$r('app.color.ink_secondary')])
               Text(this.themeLabel())

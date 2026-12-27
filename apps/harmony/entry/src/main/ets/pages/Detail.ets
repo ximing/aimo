@@ -161,6 +161,8 @@ export struct Detail {
   @State private error: string = ''
   private closed: boolean = false
   private readonly relatedLinks: LinksController = new LinksController()
+  private readonly scroller: Scroller = new Scroller()
+  private viewportHeight: number = 0
 
   aboutToAppear(): void {
     const cached = offline.cached(this.memoId)
@@ -239,7 +241,7 @@ export struct Detail {
 
   @Builder
   body(note: Memo) {
-    Scroll() {
+    Scroll(this.scroller) {
       Column({ space: 16 }) {
         Row({ space: 8 }) {
           Text(stamp(note.createdAt))
@@ -373,9 +375,18 @@ export struct Detail {
     .align(Alignment.Top)
     .scrollBar(BarState.Off)
     .edgeEffect(AScroll.edge, AScroll.page)
+    .onAreaChange((_oldArea: Area, area: Area) => {
+      this.viewportHeight = Number(area.height)
+    })
     .onScrollEdge((edge: Edge) => {
       if (edge === Edge.Bottom) {
-        this.relatedLinks.loadMore()
+        let overflow = false
+        try {
+          const offset = this.scroller.offset()?.yOffset ?? 0
+          const contentH = this.scroller.contentSize().height
+          overflow = offset > 20 && contentH > this.viewportHeight + 10
+        } catch (_) {}
+        if (overflow) this.relatedLinks.loadMore()
       }
     })
   }

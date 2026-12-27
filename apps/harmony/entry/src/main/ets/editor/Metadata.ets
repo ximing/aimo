@@ -1,6 +1,11 @@
 import { api } from '../core/Api';
+import { memCache } from '../core/Cache';
 import { Category, Memo, MemoPage, Tag } from '../core/Models';
 import { ARadius } from '../design/Tokens';
+
+const COLORS: string[] = [
+  '#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#6366f1'
+];
 
 interface CategoryList {
   categories: Category[];
@@ -8,6 +13,7 @@ interface CategoryList {
 
 interface CategoryWrite {
   name: string;
+  color: string;
 }
 
 interface CreatedCategory {
@@ -33,6 +39,7 @@ export struct Metadata {
   @State private panel: string = '';
   @State private tagInput: string = '';
   @State private categoryInput: string = '';
+  @State private categoryColor: string = COLORS[0];
   @State private search: string = '';
   @State private results: Memo[] = [];
   @State private categoryError: string = '';
@@ -98,12 +105,14 @@ export struct Metadata {
     this.creatingCategory = true;
     this.categoryError = '';
     try {
-      const data: CategoryWrite = { name: name };
+      const data: CategoryWrite = { name: name, color: this.categoryColor };
       const created = await api.post<CreatedCategory>('/categories', data);
+      memCache.invalidate('categories');
       if (!this.disposed) {
         this.categoryRequest++;
         this.categories = [created.category].concat(this.categories);
         this.categoryInput = '';
+        this.categoryColor = COLORS[0];
         this.chooseCategory(created.category.categoryId);
         this.loadCategories();
       }
@@ -138,7 +147,7 @@ export struct Metadata {
 
   private selectTag(input: string): void {
     const name = input.trim().replace(/^#+/, '').trim();
-    if (name && !this.selectedTags.includes(name)) {
+    if (name && !this.selectedTags.some((t: string) => t.toLowerCase() === name.toLowerCase())) {
       this.selectedTags = this.selectedTags.concat([name]);
       this.dirty = true;
     }
@@ -147,8 +156,10 @@ export struct Metadata {
 
   private availableTags(): Tag[] {
     const query = this.tagInput.trim().toLowerCase();
-    return this.tags.filter((tag: Tag) => !this.selectedTags.includes(tag.name) &&
-      tag.name.toLowerCase().includes(query)).slice(0, 24);
+    return this.tags.filter((tag: Tag) =>
+      !this.selectedTags.some((t: string) => t.toLowerCase() === tag.name.toLowerCase()) &&
+      tag.name.toLowerCase().includes(query)
+    ).slice(0, 24);
   }
 
   private categoryName(): string {
@@ -241,6 +252,19 @@ export struct Metadata {
           .fontColor(Color.White)
           .enabled(!!this.categoryInput.trim())
           .onClick(() => this.createCategory())
+      }.width('100%')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(COLORS, (value: string) => {
+          Button(this.categoryColor === value ? '✓' : '', { type: ButtonType.Circle })
+            .width(26)
+            .height(26)
+            .fontSize(13)
+            .fontColor(Color.White)
+            .backgroundColor(value)
+            .margin({ right: 8, bottom: 4 })
+            .accessibilityText('分类颜色 ' + value)
+            .onClick(() => { this.categoryColor = value; })
+        }, (value: string) => value)
       }.width('100%').padding({ bottom: 10 })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

@@ -55,6 +55,10 @@ test('design helpers format relative timestamps, clocks, hosts and file badges',
   assert.equal(extractHost('https://www.example.com/path/to/doc?a=1'), 'example.com')
   assert.equal(extractHost('http://aimo.plus/notes'), 'aimo.plus')
 
+  assert.equal(fileBadge('video/mp4', 'clip.mp4'), 'VIDEO')
+  assert.equal(fileBadge('application/octet-stream', 'movie.mov'), 'VIDEO')
+  assert.equal(fileBadge('application/octet-stream', 'demo.mkv'), 'VIDEO')
+  assert.equal(fileBadge('application/octet-stream', 'stream.webm'), 'VIDEO')
   assert.equal(fileBadge('application/pdf', 'spec.pdf'), 'PDF')
   assert.equal(fileBadge('text/plain', 'readme.md'), 'TXT')
   assert.equal(fileBadge('application/zip', 'archive.zip'), 'ZIP')

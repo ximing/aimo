@@ -1,4 +1,5 @@
 import { api, Unreachable } from '../core/Api'
+import { memCache } from '../core/Cache'
 import { offline, PendingNote } from '../core/Offline'
 import { stamp, appendPage, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
 import { MemoDataSource } from '../core/MemoDataSource'
@@ -18,6 +19,36 @@ interface ListTags {
 export class TimelineController {
   patch: (memo: Memo) => void = () => {}
   remove: (memoId: string) => void = () => {}
+}
+
+export function cardReuseId(item: Memo): string {
+  const files = item.attachments || []
+  const hasRel = !!(item.relations && item.relations.length > 0)
+  let hasAudio = false
+  let visualCount = 0
+  let hasDoc = false
+  for (const file of files) {
+    if (file.type?.startsWith('audio/')) {
+      hasAudio = true
+    } else if (file.type?.startsWith('image/') || file.type?.startsWith('video/') || !!file.coverUrl) {
+      visualCount++
+    } else {
+      hasDoc = true
+    }
+  }
+  let bucket = 't'
+  if (files.length > 0) {
+    if (visualCount === 1 && !hasAudio && !hasDoc) {
+      bucket = 'v1'
+    } else if (visualCount >= 2 && !hasAudio && !hasDoc) {
+      bucket = 'vg'
+    } else if (hasAudio && visualCount === 0 && !hasDoc) {
+      bucket = 'a'
+    } else {
+      bucket = 'm'
+    }
+  }
+  return bucket + (hasRel ? 'r' : '')
 }
 
 @Component
@@ -210,6 +241,7 @@ export struct Timeline {
       this.total = result.pagination?.total ?? result.total ?? this.itemCount
       this.more = canLoad(result, next)
       if (reset && this.refreshing) {
+        memCache.invalidate('highlights.')
         this.highlightId++
         this.onRefreshed?.()
       }
@@ -538,7 +570,7 @@ export struct Timeline {
   }
 
   private cardReuseId(item: Memo): string {
-    return (item.attachments?.length ? 'm' : 't') + (item.relations?.length ? 'r' : '')
+    return cardReuseId(item)
   }
 
   private hasListHeader(): boolean {

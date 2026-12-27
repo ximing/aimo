@@ -44,6 +44,7 @@ export struct Editor {
   @State private recording: boolean = false;
   @State private seconds: number = 0;
   @State private recognizing: boolean = false;
+  @State private recognizingKey: string = '';
   @State private creatingCategory: boolean = false;
 
   @State private localState: string = '';
@@ -375,19 +376,24 @@ export struct Editor {
     try {
       let source = mode;
       if (source === 'ocr') {
-        const choice = await this.getUIContext().getPromptAction().showDialog({
-          title: '提取图片文字',
-          message: '所选图片会上传至 Aimo 识别，并作为附件保留。',
-          buttons: [
-            { text: '拍照', color: $r('app.color.accent') },
-            { text: '从相册选择', color: $r('app.color.accent') },
-            { text: '取消', color: $r('app.color.muted') }
-          ]
-        });
-        if (this.disposed || choice.index < 0 || choice.index > 1) {
+        let index = -1;
+        try {
+          const choice = await this.getUIContext().getPromptAction().showActionMenu({
+            title: '选择识别来源',
+            buttons: [
+              { text: '拍照', color: $r('app.color.accent') },
+              { text: '从相册选择', color: $r('app.color.accent') },
+              { text: '选择 PDF 文件', color: $r('app.color.accent') }
+            ]
+          });
+          index = choice.index;
+        } catch {
           return;
         }
-        source = choice.index === 0 ? 'scan' : 'ocr';
+        if (this.disposed || index < 0 || index > 2) {
+          return;
+        }
+        source = index === 0 ? 'scan' : (index === 1 ? 'ocr' : 'ocr-pdf');
       }
       const selected = await pickFiles(this.context(), source, PICK_BATCH);
       if (this.disposed || !selected.length) {
@@ -506,16 +512,18 @@ export struct Editor {
       return;
     }
     const audio = file.mime.startsWith('audio/');
+    const pdf = file.mime === 'application/pdf';
     const current = ++this.recognizeGeneration;
     const active = (): boolean => !this.disposed && current === this.recognizeGeneration;
-    const label = audio ? '正在上传并转写…' : '正在提取图片文字…';
+    const label = audio ? '正在上传并转写…' : (pdf ? '正在提取 PDF 文字…' : '正在提取图片文字…');
     this.recognizing = true;
+    this.recognizingKey = file.key;
     this.recognizeLabel = label;
     this.error = '';
     this.progress = label;
     try {
       const text = audio ? await transcribe(file, active) : await recognizeImage(file, active);
-      if (active()) {
+      if (active() && this.files.some((entry: DraftFile) => entry.key === file.key)) {
         this.content = appendRecognized(this.content, text);
         this.dirty = true;
       }
@@ -526,6 +534,7 @@ export struct Editor {
     } finally {
       if (active()) {
         this.recognizing = false;
+        this.recognizingKey = '';
         this.recognizeLabel = '';
         if (this.progress === label) {
           this.progress = '';
@@ -536,9 +545,22 @@ export struct Editor {
   }
 
   private removeFile(file: DraftFile): void {
+    if (this.recognizing && this.recognizingKey === file.key) {
+      this.recognizeGeneration++;
+      this.recognizing = false;
+      this.recognizingKey = '';
+      this.recognizeLabel = '';
+      this.progress = '';
+    }
     this.files = this.files.filter((entry: DraftFile) => entry.key !== file.key);
     this.dirty = true;
-    if (this.flush()) disposeImport(file);
+    if (this.flush()) {
+      if (file.uploading) {
+        file.uploading.then(() => disposeImport(file), () => disposeImport(file));
+      } else {
+        disposeImport(file);
+      }
+    }
   }
 
   @Builder
@@ -705,6 +727,7 @@ export struct Editor {
             .onClick(() => {
               this.recognizeGeneration++;
               this.recognizing = false;
+              this.recognizingKey = '';
               this.recognizeLabel = '';
               this.progress = '';
             })
@@ -737,6 +760,14 @@ export struct Editor {
         .height(44)
         .borderRadius(ARadius.sm)
         .backgroundColor($r('app.color.tint'))
+      } else if (file.mime.startsWith('video/')) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.play_fill')).fontSize(18).fontColor([$r('app.color.link')])
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(ARadius.sm)
+        .backgroundColor($r('app.color.tint'))
       } else {
         Stack() {
           Text(fileBadge(file.mime, file.name))
@@ -757,7 +788,7 @@ export struct Editor {
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      if (file.mime.startsWith('image/') || file.mime.startsWith('audio/')) {
+      if (file.mime.startsWith('image/') || file.mime === 'application/pdf' || file.mime.startsWith('audio/')) {
         Button(file.mime.startsWith('audio/') ? '转写' : '识字', { type: ButtonType.Capsule })
           .fontColor($r('app.color.link'))
           .fontSize(12)
@@ -775,6 +806,7 @@ export struct Editor {
         .fontColor($r('app.color.muted'))
         .backgroundColor(Color.Transparent)
         .accessibilityText('移除 ' + file.name)
+        .enabled(!file.uploading)
         .onClick(() => this.removeFile(file))
     }
     .width('100%')

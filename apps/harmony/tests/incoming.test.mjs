@@ -123,6 +123,8 @@ async function workspace() {
     class SettingsController {}
     class ViewerController {}
     class TimelineController { patch = () => {}; remove = () => {} }
+    class DiscoverController { patch = () => {}; remove = () => {} }
+    const refreshWidgets = () => {}
     const audioPlayer = { pause() {} }
     const memCache = { get() { return undefined }, set() {}, invalidate() {} }
     const validMemoId = id => /^[a-z0-9_-]+$/i.test(id)
@@ -135,6 +137,7 @@ async function workspace() {
   const screen = new Workspace()
   screen.findDraft = () => {}
   screen.loadCategories = () => {}
+  screen.refreshCards = () => {}
   return screen
 }
 
@@ -171,6 +174,45 @@ test('cards wait until the active editor is done, including when the user keeps 
   await new Promise(resolve => setTimeout(resolve, 70))
   assert.equal(screen.route, 'insights')
   assert.equal(screen.pending, '')
+})
+
+test('consumePush defers push deep links while in settings until the user leaves settings', async () => {
+  const screen = await workspace()
+  screen.route = 'settings'
+  screen.pending = 'm_push'
+  screen.consumePush()
+  assert.equal(screen.route, 'settings')
+  assert.equal(screen.selected(), '')
+  assert.equal(screen.pending, 'm_push')
+  screen.route = ''
+  screen.consumePush()
+  assert.equal(screen.selected(), 'm_push')
+  assert.equal(screen.route, '')
+  assert.equal(screen.pending, '')
+})
+
+test('opening a memo from reviews or insights preserves route for back stack, while push deep link clears route', async () => {
+  const screen = await workspace()
+  screen.route = 'reviews'
+  screen.open('m1')
+  assert.equal(screen.selected(), 'm1')
+  assert.equal(screen.route, 'reviews')
+  screen.back()
+  assert.equal(screen.selected(), '')
+  assert.equal(screen.route, 'reviews')
+
+  screen.route = 'insights'
+  screen.open('m2')
+  assert.equal(screen.selected(), 'm2')
+  assert.equal(screen.route, 'insights')
+  screen.closeEditor({ memoId: 'm2', content: 'updated' })
+  assert.equal(screen.detailRevision, 1)
+  assert.equal(screen.route, 'insights')
+
+  screen.pending = 'm3'
+  screen.consumePush()
+  assert.equal(screen.selected(), 'm3')
+  assert.equal(screen.route, '')
 })
 
 test('an unavailable original only opens as a private copy with explicit consent', async () => {

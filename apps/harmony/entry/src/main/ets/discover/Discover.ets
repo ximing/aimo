@@ -3,7 +3,9 @@ import { MemoCard } from '../components/MemoCard'
 import { api } from '../core/Api'
 import { memCache } from '../core/Cache'
 import { appendPage } from '../core/Feed'
-import { Category, Memo, MemoFilter, MemoPage } from '../core/Models'
+import { MemoDataSource } from '../core/MemoDataSource'
+import { Attachment, Category, Memo, MemoFilter, MemoPage } from '../core/Models'
+import { cardReuseId } from '../pages/Timeline'
 import { dayKey, midnight, remember, reviewPath, reviewTime, shiftDay, vectorRequest } from './Discovery'
 import { copyFilter, FilterOptions } from './FilterOptions'
 import { Insights } from './Highlights'
@@ -11,6 +13,11 @@ import { TimelineSkeleton } from '../design/Skeleton'
 import { EmptyState, IconBtn } from '../design/UiKit'
 import { ARadius, ASize } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
+
+export class DiscoverController {
+  patch: (memo: Memo) => void = () => {}
+  remove: (memoId: string) => void = () => {}
+}
 
 interface ReviewCard {
   memoId: string
@@ -25,35 +32,105 @@ interface ReviewData {
   cards: ReviewCard[]
 }
 
-interface ReviewItem {
+export interface ReviewItem {
+  key: string
   memo: Memo
   status: string
   done: boolean
 }
 
-function categoryName(categories: Category[], memo: Memo): string {
-  return categories.find((item: Category) => item.categoryId === memo.categoryId)?.name || ''
+export class ReviewDataSource implements IDataSource {
+  private items: ReviewItem[] = []
+  private listeners: DataChangeListener[] = []
+
+  totalCount(): number {
+    return this.items.length
+  }
+
+  getData(index: number): ReviewItem {
+    return this.items[index]
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener)
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const pos = this.listeners.indexOf(listener)
+    if (pos >= 0) {
+      this.listeners.splice(pos, 1)
+    }
+  }
+
+  all(): ReviewItem[] {
+    return this.items.slice()
+  }
+
+  reload(next: ReviewItem[]): void {
+    this.items = next.slice()
+    const snapshot = this.listeners.slice()
+    snapshot.forEach((listener: DataChangeListener) => {
+      listener.onDataReloaded()
+    })
+  }
+
+  updateMemo(memo: Memo): boolean {
+    let changed = false
+    const snapshot = this.listeners.slice()
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].memo.memoId === memo.memoId) {
+        this.items[i] = {
+          key: this.items[i].key,
+          memo: memo,
+          status: this.items[i].status,
+          done: this.items[i].done
+        }
+        changed = true
+        snapshot.forEach((listener: DataChangeListener) => {
+          listener.onDataChange(i)
+        })
+      }
+    }
+    return changed
+  }
+
+  removeMemo(memoId: string): boolean {
+    let removed = false
+    const snapshot = this.listeners.slice()
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      if (this.items[i].memo.memoId === memoId) {
+        this.items.splice(i, 1)
+        removed = true
+        snapshot.forEach((listener: DataChangeListener) => {
+          listener.onDataDelete(i)
+        })
+      }
+    }
+    return removed
+  }
 }
 
-function reviewItem(card: ReviewCard, memo: Memo): ReviewItem {
+function reviewItem(card: ReviewCard, memo: Memo, index: number): ReviewItem {
   const done = card.status === 'reviewed'
   const status = done ? '已复习 ' + (card.reviewedAt ? reviewTime(card.reviewedAt) : '') : '待复习'
-  return { memo: memo, status: status, done: done }
+  return { key: card.memoId + ':' + index, memo: memo, status: status, done: done }
 }
 
-async function hydrate(card: ReviewCard): Promise<ReviewItem> {
+async function hydrate(card: ReviewCard, index: number): Promise<ReviewItem> {
   if (card.memo && card.memo.memoId) {
-    return reviewItem(card, card.memo)
+    return reviewItem(card, card.memo, index)
   }
   try {
     const memo = await api.get<Memo>('/memos/' + encodeURIComponent(card.memoId))
-    return reviewItem(card, memo)
+    return reviewItem(card, memo, index)
   } catch {
     // Older servers return only a preview. A missing memo must not hide the rest.
     return reviewItem(card, {
       memoId: card.memoId, content: card.content || card.title, type: 'text', uid: '',
       createdAt: 0, updatedAt: 0
-    })
+    }, index)
   }
 }
 
@@ -72,7 +149,7 @@ async function hydrateAll(cards: ReviewCard[], concurrency: number = 4): Promise
     workers.push((async (): Promise<void> => {
       while (cursor < cards.length) {
         const idx = cursor++
-        results[idx] = await hydrate(cards[idx])
+        results[idx] = await hydrate(cards[idx], idx)
       }
     })())
   }
@@ -90,13 +167,21 @@ async function hydrateAll(cards: ReviewCard[], concurrency: number = 4): Promise
 @Component
 struct Reviews {
   @Prop @Watch('rebuildCategories') categories: Category[] = []
+  controller: DiscoverController = new DiscoverController()
   onOpen: (memoId: string) => void = () => {}
+  onAction?: (name: string, item: Memo) => void
+  onMedia?: (files: Attachment[], index: number) => void
   @State private day: string = dayKey()
-  @State private rows: ReviewItem[] = []
+  @State private rowCount: number = 0
+  @State private doneCount: number = 0
   @State private loading: boolean = true
+  @State private refreshing: boolean = false
   @State private failed: boolean = false
   @State private categoryMap: Record<string, string> = {}
+  private reviewSource: ReviewDataSource = new ReviewDataSource()
   private request: number = 0
+  private boundPatch?: (memo: Memo) => void
+  private boundRemove?: (memoId: string) => void
 
   private rebuildCategories(): void {
     const map: Record<string, string> = {}
@@ -108,30 +193,67 @@ struct Reviews {
 
   aboutToAppear(): void {
     this.rebuildCategories()
+    const patch = (memo: Memo) => this.patchMemo(memo)
+    const remove = (memoId: string) => this.removeMemo(memoId)
+    this.boundPatch = patch
+    this.boundRemove = remove
+    this.controller.patch = patch
+    this.controller.remove = remove
     this.load(this.day)
   }
 
   aboutToDisappear(): void {
     this.request++
+    if (this.controller.patch === this.boundPatch) {
+      this.controller.patch = () => {}
+    }
+    if (this.controller.remove === this.boundRemove) {
+      this.controller.remove = () => {}
+    }
   }
 
-  private async load(value: string, force: boolean = false): Promise<void> {
+  private applyRows(rows: ReviewItem[]): void {
+    this.reviewSource.reload(rows)
+    this.rowCount = rows.length
+    this.doneCount = rows.filter((item: ReviewItem) => item.done).length
+  }
+
+  private patchMemo(memo: Memo): void {
+    memCache.invalidate('reviews.')
+    this.reviewSource.updateMemo(memo)
+  }
+
+  private removeMemo(memoId: string): void {
+    memCache.invalidate('reviews.')
+    if (this.reviewSource.removeMemo(memoId)) {
+      const remaining = this.reviewSource.all()
+      this.rowCount = remaining.length
+      this.doneCount = remaining.filter((item: ReviewItem) => item.done).length
+    }
+  }
+
+  private async load(value: string, force: boolean = false, keepRows: boolean = false): Promise<void> {
     const request = ++this.request
     const today = dayKey()
-    this.day = value > today ? today : value
+    const targetDay = value > today ? today : value
+    const sameDay = targetDay === this.day
+    this.day = targetDay
     const cacheKey = 'reviews.' + this.day
     if (!force) {
       const cached = memCache.get<ReviewItem[]>(cacheKey)
       if (cached) {
-        this.rows = cached
+        this.applyRows(cached)
         this.loading = false
+        this.refreshing = false
         this.failed = false
         return
       }
     }
     this.loading = true
     this.failed = false
-    this.rows = []
+    if (!keepRows || !sameDay) {
+      this.applyRows([])
+    }
     try {
       const reply = await api.get<ReviewData>(reviewPath(this.day, today))
       if (request !== this.request) {
@@ -141,7 +263,7 @@ struct Reviews {
       const ttl = this.day === today ? 60 * 1000 : 10 * 60 * 1000
       memCache.set<ReviewItem[]>(cacheKey, rows, ttl)
       if (request === this.request) {
-        this.rows = rows
+        this.applyRows(rows)
       }
     } catch {
       if (request === this.request) {
@@ -150,12 +272,9 @@ struct Reviews {
     } finally {
       if (request === this.request) {
         this.loading = false
+        this.refreshing = false
       }
     }
-  }
-
-  private reviewedCount(): number {
-    return this.rows.filter((item: ReviewItem) => item.done).length
   }
 
   private jump(): void {
@@ -164,6 +283,37 @@ struct Reviews {
       end: new Date(),
       onDateAccept: (value: Date) => { this.load(dayKey(value)) }
     })
+  }
+
+  @Builder
+  private reviewFooter() {
+    Column() {
+      if (this.loading && !this.rowCount) {
+        TimelineSkeleton({ count: 3 })
+      } else if (this.failed && !this.rowCount) {
+        EmptyState({
+          glyph: $r('sys.symbol.clock'),
+          title: '未能获取复习记录',
+          subtitle: '请检查网络连接后重试。',
+          actionLabel: '重新加载',
+          danger: true,
+          onAction: () => { this.load(this.day, true) }
+        })
+      } else if (this.failed && this.rowCount > 0) {
+        Button('刷新失败，点此重试', { type: ButtonType.Normal })
+          .fontSize(12.5)
+          .height(34)
+          .backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.danger'))
+          .onClick(() => { this.load(this.day, true) })
+      } else if (!this.loading && !this.rowCount) {
+        EmptyState({
+          glyph: $r('sys.symbol.clock'),
+          title: '这一天没有复习卡片',
+          subtitle: '可切换其他日期查看历史复习记录。'
+        })
+      }
+    }.width('100%')
   }
 
   build() {
@@ -188,8 +338,8 @@ struct Reviews {
               .fontColor($r('app.color.ink'))
             Text('▾').fontSize(12).fontColor($r('app.color.muted'))
           }
-          Text(this.loading ? '正在加载…' : this.failed ? '加载失败' :
-            this.rows.length ? '已复习 ' + this.reviewedCount() + ' / ' + this.rows.length + ' 张' : '无复习卡片')
+          Text(this.loading && !this.rowCount ? '正在加载…' : this.failed && !this.rowCount ? '加载失败' :
+            this.rowCount ? '已复习 ' + this.doneCount + ' / ' + this.rowCount + ' 张' : '无复习卡片')
             .fontSize(12)
             .fontColor($r('app.color.muted'))
         }
@@ -215,66 +365,60 @@ struct Reviews {
       .borderRadius(ARadius.lg)
       .border({ width: 0.8, color: $r('app.color.line') })
 
-      if (this.loading) {
-        Scroll() {
-          TimelineSkeleton({ count: 3 })
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-      } else if (this.failed) {
-        EmptyState({
-          glyph: $r('sys.symbol.clock'),
-          title: '未能获取复习记录',
-          subtitle: '请检查网络连接后重试。',
-          actionLabel: '重新加载',
-          danger: true,
-          onAction: () => { this.load(this.day, true) }
-        })
-      } else if (!this.rows.length) {
-        EmptyState({
-          glyph: $r('sys.symbol.clock'),
-          title: '这一天没有复习卡片',
-          subtitle: '可切换其他日期查看历史复习记录。'
-        })
-      } else {
+      Refresh({ refreshing: $$this.refreshing }) {
         List({ space: 12 }) {
-          ForEach(this.rows, (item: ReviewItem) => {
-            ListItem() {
-              Column({ space: 6 }) {
-                Row({ space: 6 }) {
-                  Row()
-                    .width(6)
-                    .height(6)
-                    .borderRadius(3)
-                    .backgroundColor(item.done ? $r('app.color.accent') : $r('app.color.amber_fg'))
-                  Text(item.status)
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(item.done ? $r('app.color.link') : $r('app.color.amber_fg'))
-                }.padding({ left: 4 })
+          ListItemGroup({ footer: this.reviewFooter(), space: 12 }) {
+            LazyForEach(this.reviewSource, (item: ReviewItem) => {
+              ListItem() {
+                Column({ space: 6 }) {
+                  Row({ space: 6 }) {
+                    Row()
+                      .width(6)
+                      .height(6)
+                      .borderRadius(3)
+                      .backgroundColor(item.done ? $r('app.color.accent') : $r('app.color.amber_fg'))
+                    Text(item.status)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(item.done ? $r('app.color.link') : $r('app.color.amber_fg'))
+                  }.padding({ left: 4 })
 
-                if (item.memo.createdAt) {
-                  MemoCard({ memo: item.memo, category: this.categoryMap[item.memo.categoryId || ''] || '', onOpen: this.onOpen })
-                } else {
-                  Text(item.memo.content || '打开原笔记')
-                    .width('100%')
-                    .padding(16)
-                    .fontSize(15.5)
-                    .lineHeight(24)
-                    .fontColor($r('app.color.ink'))
-                    .backgroundColor($r('app.color.panel'))
-                    .borderRadius(ARadius.lg)
-                    .border({ width: 0.8, color: $r('app.color.line') })
-                    .onClick(() => this.onOpen(item.memo.memoId))
-                }
-              }.alignItems(HorizontalAlign.Start).width('100%')
-            }
-          }, (item: ReviewItem, index: number) => item.memo.memoId + '-' + index)
+                  if (item.memo.createdAt) {
+                    MemoCard({
+                      memo: item.memo,
+                      category: this.categoryMap[item.memo.categoryId || ''] || '',
+                      onOpen: this.onOpen,
+                      onAction: this.onAction,
+                      onMedia: this.onMedia
+                    }).reuseId(cardReuseId(item.memo))
+                  } else {
+                    Text(item.memo.content || '打开原笔记')
+                      .width('100%')
+                      .padding(16)
+                      .fontSize(15.5)
+                      .lineHeight(24)
+                      .fontColor($r('app.color.ink'))
+                      .backgroundColor($r('app.color.panel'))
+                      .borderRadius(ARadius.lg)
+                      .border({ width: 0.8, color: $r('app.color.line') })
+                      .onClick(() => this.onOpen(item.memo.memoId))
+                  }
+                }.alignItems(HorizontalAlign.Start).width('100%')
+              }
+            }, (item: ReviewItem) => item.key + '-' + item.memo.updatedAt + '-' +
+              (item.memo.categoryId || '') + '-' + (item.memo.isPublic ? '1' : '0'))
+          }
         }
         .width('100%')
-        .layoutWeight(1)
+        .height('100%')
+        .cachedCount(4)
         .scrollBar(BarState.Off)
         .edgeEffect(AScroll.edge, AScroll.page)
         .contentEndOffset(24)
       }
+      .width('100%')
+      .layoutWeight(1)
+      .onRefreshing(() => { this.load(this.day, true, true) })
     }.width('100%').height('100%').padding({ left: 14, right: 14, top: 8 })
   }
 }
@@ -284,19 +428,26 @@ struct SearchPanel {
   initialFilter: MemoFilter = new MemoFilter()
   uid: string = ''
   @Prop @Watch('rebuildCategories') categories: Category[] = []
+  controller: DiscoverController = new DiscoverController()
   onOpen: (memoId: string) => void = () => {}
+  onAction?: (name: string, item: Memo) => void
+  onMedia?: (files: Attachment[], index: number) => void
   @State private query: string = ''
   @State private filter: MemoFilter = new MemoFilter()
   @State private editing: boolean = false
-  @State private rows: Memo[] = []
+  @State private rowCount: number = 0
   @State private recent: string[] = []
   @State private loading: boolean = false
+  @State private refreshing: boolean = false
   @State private failed: boolean = false
   @State private more: boolean = false
   @State private page: number = 0
   @State private categoryMap: Record<string, string> = {}
+  private memoSource: MemoDataSource = new MemoDataSource()
   private request: number = 0
   private store?: preferences.Preferences
+  private boundPatch?: (memo: Memo) => void
+  private boundRemove?: (memoId: string) => void
 
   private rebuildCategories(): void {
     const map: Record<string, string> = {}
@@ -309,6 +460,12 @@ struct SearchPanel {
   aboutToAppear(): void {
     this.rebuildCategories()
     this.filter = copyFilter(this.initialFilter, true)
+    const patch = (memo: Memo) => this.patchMemo(memo)
+    const remove = (memoId: string) => this.removeMemo(memoId)
+    this.boundPatch = patch
+    this.boundRemove = remove
+    this.controller.patch = patch
+    this.controller.remove = remove
     const context = this.getUIContext().getHostContext()
     if (context && this.uid) {
       try {
@@ -323,6 +480,47 @@ struct SearchPanel {
 
   aboutToDisappear(): void {
     this.request++
+    if (this.controller.patch === this.boundPatch) {
+      this.controller.patch = () => {}
+    }
+    if (this.controller.remove === this.boundRemove) {
+      this.controller.remove = () => {}
+    }
+  }
+
+  private patchMemo(memo: Memo): void {
+    memCache.invalidate('reviews.')
+    const existing = this.memoSource.all().find((item: Memo) => item.memoId === memo.memoId)
+    if (!existing) {
+      return
+    }
+    const patched: Memo = {
+      pending: memo.pending,
+      memoId: memo.memoId,
+      uid: memo.uid,
+      content: memo.content,
+      type: memo.type,
+      categoryId: memo.categoryId,
+      isPublic: memo.isPublic,
+      source: memo.source,
+      attachments: memo.attachments,
+      relations: memo.relations,
+      tags: memo.tags,
+      createdAt: memo.createdAt,
+      updatedAt: memo.updatedAt,
+      relevanceScore: memo.relevanceScore !== undefined ? memo.relevanceScore : existing.relevanceScore,
+      similarity: memo.similarity !== undefined ? memo.similarity : existing.similarity
+    }
+    if (this.memoSource.update(patched)) {
+      this.rowCount = this.memoSource.totalCount()
+    }
+  }
+
+  private removeMemo(memoId: string): void {
+    memCache.invalidate('reviews.')
+    if (this.memoSource.remove(memoId)) {
+      this.rowCount = this.memoSource.totalCount()
+    }
   }
 
   private keep(terms: string[]): void {
@@ -344,17 +542,28 @@ struct SearchPanel {
     this.more = false
     this.failed = false
     this.loading = false
-    this.rows = []
+    this.refreshing = false
+    this.memoSource.reload([])
+    this.rowCount = 0
   }
 
-  private async search(next: boolean = false): Promise<void> {
+  private async search(next: boolean = false, fromRefresh: boolean = false): Promise<void> {
     const term = this.query.trim()
     if (!term || (next && (this.loading || !this.more))) {
+      this.refreshing = false
       return
     }
     if (!next) {
-      this.reset(term)
-      this.getUIContext().getFocusController().clearFocus()
+      if (fromRefresh) {
+        this.request++
+        this.query = term
+        this.page = 0
+        this.more = false
+        this.failed = false
+      } else {
+        this.reset(term)
+        this.getUIContext().getFocusController().clearFocus()
+      }
     }
     const request = ++this.request
     this.loading = true
@@ -366,10 +575,18 @@ struct SearchPanel {
       if (request !== this.request) {
         return
       }
-      const merged = appendPage(this.rows, reply)
-      // The vector endpoint estimates the total with at most 1,000 hits.
-      this.more = reply.items.length === body.limit && merged.length > this.rows.length
-      this.rows = merged
+      if (!next) {
+        const fresh = appendPage([], reply)
+        this.more = reply.items.length === body.limit && fresh.length > 0
+        this.memoSource.reload(fresh)
+      } else {
+        const before = this.memoSource.totalCount()
+        this.memoSource.append(reply.items)
+        const after = this.memoSource.totalCount()
+        // The vector endpoint estimates the total with at most 1,000 hits.
+        this.more = reply.items.length === body.limit && after > before
+      }
+      this.rowCount = this.memoSource.totalCount()
       this.page = body.page
       if (!next) {
         this.keep(remember(this.recent, term))
@@ -381,6 +598,7 @@ struct SearchPanel {
     } finally {
       if (request === this.request) {
         this.loading = false
+        this.refreshing = false
       }
     }
   }
@@ -448,90 +666,115 @@ struct SearchPanel {
   }
 
   @Builder
+  private searchHeader() {
+    Column({ space: 8 }) {
+      if (!this.loading && !this.failed && !this.page && !this.rowCount && this.recent.length > 0) {
+        this.history()
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  private searchFooter() {
+    Column() {
+      if (this.loading && !this.rowCount) {
+        TimelineSkeleton({ count: 3 })
+      } else if (this.loading && !this.refreshing) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color($r('app.color.accent'))
+          Text('加载更多结果…').fontSize(13).fontColor($r('app.color.muted'))
+        }.padding({ top: 10, bottom: 10 })
+      } else if (this.failed) {
+        EmptyState({
+          glyph: $r('sys.symbol.magnifyingglass'),
+          title: '搜索失败',
+          subtitle: '请检查网络后重新尝试语义搜索。',
+          actionLabel: '重试',
+          danger: true,
+          onAction: () => { this.search(this.page !== 0) }
+        })
+      } else if (this.more) {
+        Button('加载更多', { type: ButtonType.Capsule })
+          .fontSize(13)
+          .height(34)
+          .padding({ left: 16, right: 16 })
+          .fontColor($r('app.color.link'))
+          .backgroundColor($r('app.color.tint'))
+          .onClick(() => { this.search(true) })
+      } else if (this.page) {
+        if (this.rowCount) {
+          Text('已加载全部结果')
+            .padding({ top: 10, bottom: 14 })
+            .fontColor($r('app.color.muted'))
+            .fontSize(12.5)
+        } else {
+          EmptyState({
+            glyph: $r('sys.symbol.magnifyingglass'),
+            title: '未找到相关笔记',
+            subtitle: '试试换一种表达，或放宽分类与日期范围。'
+          })
+        }
+      } else if (!this.recent.length && !this.query) {
+        EmptyState({
+          glyph: $r('sys.symbol.magnifyingglass'),
+          title: '语义搜索',
+          subtitle: '输入关键词或一句话，查找意思相近的笔记。'
+        })
+      }
+    }.width('100%')
+  }
+
+  @Builder
   private results() {
-    List({ space: 10 }) {
-      if (!this.loading && !this.failed && !this.page && this.recent.length > 0) {
-        ListItem() {
-          Column({ space: 8 }) {
-            this.history()
-          }.width('100%')
+    Refresh({ refreshing: $$this.refreshing }) {
+      List({ space: 10 }) {
+        ListItemGroup({ header: this.searchHeader(), footer: this.searchFooter(), space: 10 }) {
+          LazyForEach(this.memoSource, (memo: Memo) => {
+            ListItem() {
+              Column({ space: 6 }) {
+                if (memo.relevanceScore !== undefined) {
+                  Text('语义相关 ' + Math.round(memo.relevanceScore * 100) + '%')
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.link'))
+                    .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                    .backgroundColor($r('app.color.tint'))
+                    .borderRadius(ARadius.pill)
+                    .margin({ left: 2 })
+                }
+                MemoCard({
+                  memo: memo,
+                  category: this.categoryMap[memo.categoryId || ''] || '',
+                  onOpen: this.onOpen,
+                  onAction: this.onAction,
+                  onMedia: this.onMedia
+                }).reuseId(cardReuseId(memo))
+              }.alignItems(HorizontalAlign.Start).width('100%')
+            }
+          }, (memo: Memo) => memo.memoId + '-' + memo.updatedAt + '-' +
+            (memo.categoryId || '') + '-' + (memo.isPublic ? '1' : '0'))
         }
       }
-      ForEach(this.rows, (memo: Memo) => {
-        ListItem() {
-          Column({ space: 6 }) {
-            if (memo.relevanceScore !== undefined) {
-              Text('语义相关 ' + Math.round(memo.relevanceScore * 100) + '%')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.link'))
-                .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
-                .backgroundColor($r('app.color.tint'))
-                .borderRadius(ARadius.pill)
-                .margin({ left: 2 })
-            }
-            MemoCard({ memo: memo, category: this.categoryMap[memo.categoryId || ''] || '', onOpen: this.onOpen })
-          }.alignItems(HorizontalAlign.Start).width('100%')
+      .width('100%')
+      .height('100%')
+      .cachedCount(4)
+      .scrollBar(BarState.Off)
+      .edgeEffect(AScroll.edge, AScroll.page)
+      .contentEndOffset(24)
+      .onReachEnd(() => {
+        if (this.more && !this.failed && !this.loading && !this.editing) {
+          this.search(true)
         }
-      }, (memo: Memo) => memo.memoId)
-      ListItem() {
-        Column() {
-          if (this.loading && !this.rows.length) {
-            TimelineSkeleton({ count: 3 })
-          } else if (this.loading) {
-            Row({ space: 8 }) {
-              LoadingProgress().width(18).height(18).color($r('app.color.accent'))
-              Text('加载更多结果…').fontSize(13).fontColor($r('app.color.muted'))
-            }.padding({ top: 10, bottom: 10 })
-          } else if (this.failed) {
-            EmptyState({
-              glyph: $r('sys.symbol.magnifyingglass'),
-              title: '搜索失败',
-              subtitle: '请检查网络后重新尝试语义搜索。',
-              actionLabel: '重试',
-              danger: true,
-              onAction: () => { this.search(this.page !== 0) }
-            })
-          } else if (this.more) {
-            Button('加载更多', { type: ButtonType.Capsule })
-              .fontSize(13)
-              .height(34)
-              .padding({ left: 16, right: 16 })
-              .fontColor($r('app.color.link'))
-              .backgroundColor($r('app.color.tint'))
-              .onClick(() => { this.search(true) })
-          } else if (this.page) {
-            if (this.rows.length) {
-              Text('已加载全部结果')
-                .padding({ top: 10, bottom: 14 })
-                .fontColor($r('app.color.muted'))
-                .fontSize(12.5)
-            } else {
-              EmptyState({
-                glyph: $r('sys.symbol.magnifyingglass'),
-                title: '未找到相关笔记',
-                subtitle: '试试换一种表达，或放宽分类与日期范围。'
-              })
-            }
-          } else if (!this.recent.length && !this.query) {
-            EmptyState({
-              glyph: $r('sys.symbol.magnifyingglass'),
-              title: '语义搜索',
-              subtitle: '输入关键词或一句话，查找意思相近的笔记。'
-            })
-          }
-        }.width('100%')
-      }
+      })
     }
     .width('100%')
     .layoutWeight(1)
-    .scrollBar(BarState.Off)
-    .edgeEffect(AScroll.edge, AScroll.page)
-    .contentEndOffset(24)
-    .onReachEnd(() => {
-      if (this.more && !this.failed && !this.loading && !this.editing) {
-        this.search(true)
+    .onRefreshing(() => {
+      if (!this.query.trim()) {
+        this.refreshing = false
+        return
       }
+      this.search(false, true)
     })
   }
 
@@ -557,7 +800,12 @@ struct SearchPanel {
             .maxLength(256)
             .enterKeyType(EnterKeyType.Search)
             .cancelButton({ style: CancelButtonStyle.INPUT })
-            .onChange((value: string) => this.reset(value))
+            .onChange((value: string) => {
+              if (value === this.query) {
+                return
+              }
+              this.reset(value)
+            })
             .onSubmit(() => { this.search() })
         }
         .layoutWeight(1)
@@ -631,8 +879,38 @@ export struct Discover {
   uid: string = ''
   onApply: (value: MemoFilter) => void = () => {}
   @Prop categories: Category[] = []
+  controller: DiscoverController = new DiscoverController()
   onOpen: (memoId: string) => void = () => {}
+  onAction?: (name: string, item: Memo) => void
+  onMedia?: (files: Attachment[], index: number) => void
   onBack: () => void = () => {}
+  private readonly childController: DiscoverController = new DiscoverController()
+  private boundPatch?: (memo: Memo) => void
+  private boundRemove?: (memoId: string) => void
+
+  aboutToAppear(): void {
+    const patch = (memo: Memo) => {
+      memCache.invalidate('reviews.')
+      this.childController.patch(memo)
+    }
+    const remove = (memoId: string) => {
+      memCache.invalidate('reviews.')
+      this.childController.remove(memoId)
+    }
+    this.boundPatch = patch
+    this.boundRemove = remove
+    this.controller.patch = patch
+    this.controller.remove = remove
+  }
+
+  aboutToDisappear(): void {
+    if (this.controller.patch === this.boundPatch) {
+      this.controller.patch = () => {}
+    }
+    if (this.controller.remove === this.boundRemove) {
+      this.controller.remove = () => {}
+    }
+  }
 
   private title(): string {
     if (this.mode === 'filter') {
@@ -669,11 +947,25 @@ export struct Discover {
         if (this.mode === 'filter') {
           FilterOptions({ initialFilter: this.initialFilter, onApply: this.onApply })
         } else if (this.mode === 'reviews') {
-          Reviews({ categories: this.categories, onOpen: this.onOpen })
+          Reviews({
+            categories: this.categories,
+            controller: this.childController,
+            onOpen: this.onOpen,
+            onAction: this.onAction,
+            onMedia: this.onMedia
+          })
         } else if (this.mode === 'insights') {
           Insights({ onOpen: this.onOpen })
         } else {
-          SearchPanel({ categories: this.categories, initialFilter: this.initialFilter, uid: this.uid, onOpen: this.onOpen })
+          SearchPanel({
+            categories: this.categories,
+            initialFilter: this.initialFilter,
+            uid: this.uid,
+            controller: this.childController,
+            onOpen: this.onOpen,
+            onAction: this.onAction,
+            onMedia: this.onMedia
+          })
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.paper'))

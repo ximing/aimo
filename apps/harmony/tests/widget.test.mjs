@@ -100,7 +100,7 @@ test('a failed API retains only same-day, same-account data; midnight expires pr
     if (path.endsWith('on-this-day')) return {items: [{memoId: 'past', content: '往年记录', year: 2024}]}
     throw new Error('offline')
   }
-  await refreshWidgets(ctx, 'a')
+  await refreshWidgets(ctx, 'a', true)
   assert.equal(env.updates.at(-1).data.pickId, 'm_1')
   assert.equal(env.updates.at(-1).data.historyId, 'past')
   assert.equal(env.updates.at(-1).data.historyNotes[0].text, '往年记录')
@@ -122,7 +122,7 @@ test('logout invalidates outstanding refreshes and clears every preview and link
   await refreshWidgets(ctx, 'a')
   const response = Promise.withResolvers()
   env.load = () => response.promise
-  const refresh = refreshWidgets(ctx, 'a')
+  const refresh = refreshWidgets(ctx, 'a', true)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(env.calls.length, 4)
   await clearWidgets(ctx)
@@ -142,4 +142,20 @@ test('no installed card means no requests; corrupt preferences are ignored', asy
   assert.equal(new Ability().onAddForm({}).picks, '—')
   await refreshWidgets(ctx, 'a')
   assert.deepEqual(env.calls, [])
+})
+
+test('rapid foreground refreshes are deduplicated within 60s unless forced, day rolls over, or cleared', async () => {
+  const { env, refreshWidgets, clearWidgets } = await fixture()
+  await refreshWidgets(ctx, 'a')
+  assert.equal(env.calls.length, 2)
+  await refreshWidgets(ctx, 'a')
+  assert.equal(env.calls.length, 2)
+  await refreshWidgets(ctx, 'a', true)
+  assert.equal(env.calls.length, 4)
+  env.today = '2026-12-27'
+  await refreshWidgets(ctx, 'a')
+  assert.equal(env.calls.length, 6)
+  await clearWidgets(ctx)
+  await refreshWidgets(ctx, 'a')
+  assert.equal(env.calls.length, 8)
 })

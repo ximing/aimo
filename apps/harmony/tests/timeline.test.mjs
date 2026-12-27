@@ -171,3 +171,74 @@ test('unregistering a listener during callback does not skip sibling listeners',
   ds.reload([memo('m2')])
   assert.deepEqual(seen, ['sibling'])
 })
+
+const timelineSrc = source('pages/Timeline')
+const reuseFnMatch = timelineSrc.match(/export function cardReuseId[\s\S]*?\n\}/)
+assert.ok(reuseFnMatch, 'cardReuseId should be exported from Timeline.ets')
+const { cardReuseId } = await import(moduleUrl(reuseFnMatch[0]))
+
+function att(id, type, extra = {}) {
+  return {
+    attachmentId: id,
+    filename: id,
+    url: '/files/' + id,
+    type,
+    size: 1024,
+    createdAt: 1700000000000,
+    ...extra
+  }
+}
+
+test('cardReuseId partitions attachment layout shapes and relation suffixes cleanly', () => {
+  const rel = [memo('r1')]
+
+  assert.equal(cardReuseId(memo('m0')), 't')
+  assert.equal(cardReuseId(memo('m0r', { relations: rel })), 'tr')
+
+  assert.equal(cardReuseId(memo('m1', { attachments: [att('a1', 'image/jpeg')] })), 'v1')
+  assert.equal(cardReuseId(memo('m1v', { attachments: [att('a1', 'video/mp4')] })), 'v1')
+  assert.equal(cardReuseId(memo('m1c', { attachments: [att('a1', 'application/octet-stream', { coverUrl: '/c.jpg' })] })), 'v1')
+  assert.equal(cardReuseId(memo('m1r', { attachments: [att('a1', 'image/png')], relations: rel })), 'v1r')
+
+  assert.equal(cardReuseId(memo('m2', { attachments: [att('a1', 'image/jpeg'), att('a2', 'image/png')] })), 'vg')
+  assert.equal(cardReuseId(memo('m2r', {
+    attachments: [att('a1', 'image/jpeg'), att('a2', 'video/mp4'), att('a3', 'image/webp')],
+    relations: rel
+  })), 'vgr')
+
+  assert.equal(cardReuseId(memo('m3', { attachments: [att('a1', 'audio/mpeg')] })), 'a')
+  assert.equal(cardReuseId(memo('m3m', { attachments: [att('a1', 'audio/mp4'), att('a2', 'audio/ogg')] })), 'a')
+  assert.equal(cardReuseId(memo('m3r', { attachments: [att('a1', 'audio/mpeg')], relations: rel })), 'ar')
+
+  assert.equal(cardReuseId(memo('m4', { attachments: [att('a1', 'application/pdf')] })), 'm')
+  assert.equal(cardReuseId(memo('m4r', { attachments: [att('a1', 'application/pdf')], relations: rel })), 'mr')
+  assert.equal(cardReuseId(memo('m5', { attachments: [att('a1', 'image/jpeg'), att('a2', 'audio/mpeg')] })), 'm')
+  assert.equal(cardReuseId(memo('m6', { attachments: [att('a1', 'image/jpeg'), att('a2', 'application/pdf')] })), 'm')
+  assert.equal(cardReuseId(memo('m7', { attachments: [att('a1', 'audio/mpeg'), att('a2', 'application/pdf')], relations: rel })), 'mr')
+})
+
+test('AttachmentView isolates audio StorageProps, uses media ImageAlt placeholder, and keys single visual', () => {
+  const attachmentSrc = source('components/AttachmentView')
+  const audioRowIdx = attachmentSrc.indexOf('struct AudioRow')
+  const attachmentViewIdx = attachmentSrc.indexOf('export struct AttachmentView')
+  assert.ok(audioRowIdx > -1 && attachmentViewIdx > audioRowIdx)
+
+  const audioRowSection = attachmentSrc.slice(audioRowIdx, attachmentViewIdx)
+  const attachmentViewSection = attachmentSrc.slice(attachmentViewIdx)
+
+  assert.match(audioRowSection, /@StorageProp\('audio\.activeId'\)/)
+  assert.match(audioRowSection, /@StorageProp\('audio\.state'\)/)
+  assert.doesNotMatch(attachmentViewSection, /@StorageProp\('audio\./)
+
+  const imageCalls = attachmentViewSection.match(/Image\(/g) || []
+  const altCalls = attachmentViewSection.match(/\.alt\(\{\s*placeholder:\s*\$r\('app\.media\.img_placeholder'\),\s*error:\s*\$r\('app\.media\.img_placeholder'\)\s*\}\)/g) || []
+  assert.equal(imageCalls.length, 2)
+  assert.equal(altCalls.length, imageCalls.length)
+  assert.doesNotMatch(attachmentSrc, /\.alt\([^)]*app\.color\./)
+
+  assert.match(attachmentViewSection, /ForEach\(\[this\.visualList\[0\]\],[\s\S]*?\(file: Attachment\) => file\.attachmentId\)/)
+
+  const placeholderSvg = readFileSync(new URL('../entry/src/main/resources/base/media/img_placeholder.svg', import.meta.url), 'utf8')
+  assert.match(placeholderSvg, /^<svg\b[^>]*viewBox="0 0 120 120"/)
+  assert.match(placeholderSvg, /<\/svg>\s*$/)
+})

@@ -49,21 +49,34 @@ function commit(path: string, body: string): void {
   }
 }
 
-async function writeAtomicAsync(path: string, body: string): Promise<void> {
+async function writeAtomicAsync(path: string, body: string, isCurrent: () => boolean): Promise<void> {
+  if (!isCurrent()) return
   const temp = path + '.' + util.generateRandomUUID() + '.tmp'
+  let renamed = false
   try {
     const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
+    let ok = false
     try {
-      const bytes = util.TextEncoder.create().encodeInto(body)
-      if (await fs.write(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('写入不完整')
-      await fs.fsync(file.fd)
+      if (isCurrent()) {
+        const bytes = util.TextEncoder.create().encodeInto(body)
+        if (await fs.write(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('写入不完整')
+        if (isCurrent()) {
+          await fs.fsync(file.fd)
+          ok = isCurrent()
+        }
+      }
     } finally {
       await fs.close(file)
     }
+    if (!ok || !isCurrent()) return
     await fs.rename(temp, path)
+    renamed = true
   } catch (_) {
-    try { await fs.unlink(temp) } catch (_) {}
     throw new Error('无法安全保存到本机，请检查存储空间')
+  } finally {
+    if (!renamed) {
+      try { await fs.unlink(temp) } catch (_) {}
+    }
   }
 }
 
@@ -170,8 +183,11 @@ class OfflineStore {
   private problem: string = ''
   private writeQueue: Promise<void> = Promise.resolve()
 
-  private commitAsync(path: string, body: string): Promise<void> {
-    const next = this.writeQueue.then(() => writeAtomicAsync(path, body))
+  private commitAsync(path: string, body: string, epoch: number): Promise<void> {
+    const next = this.writeQueue.then(() => {
+      if (epoch !== this.epoch) return Promise.resolve()
+      return writeAtomicAsync(path, body, () => epoch === this.epoch)
+    })
     this.writeQueue = next.catch(() => {})
     return next
   }
@@ -255,23 +271,26 @@ class OfflineStore {
 
   remember(rows: Memo[]): void {
     if (!this.uid) return
+    const epoch = this.epoch
     const seen = new Set<string>()
     const next: Memo[] = []
+    const serialized: string[] = []
     let length = 0
     for (const item of rows.concat(this.cache)) {
       if (next.length >= 100) break
       if (item.uid !== this.uid || !validMemoId(item.memoId) || seen.has(item.memoId)) continue
       seen.add(item.memoId)
-      const size = JSON.stringify(item).length
-      if (length + size > 1500000) continue
-      length += size
+      const json = JSON.stringify(item)
+      if (length + json.length > 1500000) continue
+      length += json.length
       next.push(item)
+      serialized.push(json)
     }
     this.cache = next
     const path = this.dir + '/recent.json'
-    const body = JSON.stringify(next)
+    const body = '[' + serialized.join(',') + ']'
     if (typeof fs.write === 'function' && typeof fs.fsync === 'function' && typeof fs.rename === 'function') {
-      this.commitAsync(path, body).catch(() => {})
+      this.commitAsync(path, body, epoch).catch(() => {})
     } else {
       try { commit(path, body) } catch (_) {}
     }

@@ -67,3 +67,82 @@ test('activity heatmap anchors on Monday in UTC and excludes future cells and ol
   assert.equal(grid.maximum, 8)
   assert.equal(grid.active, 2)
 })
+
+const discoverSrc = readFileSync(new URL('../entry/src/main/ets/discover/Discover.ets', import.meta.url), 'utf8')
+const reviewDsMatch = discoverSrc.match(/export class ReviewDataSource[\s\S]*?\n\}/)
+assert.ok(reviewDsMatch, 'ReviewDataSource should be exported from Discover.ets')
+const { ReviewDataSource } = await import(
+  'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(reviewDsMatch[0])).toString('base64')
+)
+
+test('SearchPanel onChange guards identical query before resetting in-flight search', () => {
+  assert.match(
+    discoverSrc,
+    /\.onChange\(\(value: string\) => \{\s*if \(value === this\.query\) \{\s*return\s*\}\s*this\.reset\(value\)\s*\}\)/
+  )
+})
+
+test('Discover exports DiscoverController and wires LazyForEach, Refresh, onAction, and onMedia', () => {
+  assert.match(discoverSrc, /export class DiscoverController\s*\{[\s\S]*patch:\s*\(memo: Memo\) => void[\s\S]*remove:\s*\(memoId: string\) => void/)
+  assert.match(discoverSrc, /export struct Discover\s*\{[\s\S]*controller:\s*DiscoverController = new DiscoverController\(\)[\s\S]*onAction\?: \(name: string, item: Memo\) => void[\s\S]*onMedia\?: \(files: Attachment\[\], index: number\) => void/)
+
+  const lazyCount = (discoverSrc.match(/LazyForEach\(/g) || []).length
+  const groupCount = (discoverSrc.match(/ListItemGroup\(/g) || []).length
+  const cachedCount = (discoverSrc.match(/\.cachedCount\(4\)/g) || []).length
+  const refreshCount = (discoverSrc.match(/Refresh\(\{ refreshing: \$\$this\.refreshing \}\)/g) || []).length
+  assert.equal(lazyCount, 2)
+  assert.equal(groupCount, 2)
+  assert.equal(cachedCount, 2)
+  assert.equal(refreshCount, 2)
+
+  assert.match(discoverSrc, /onAction:\s*this\.onAction,\s*onMedia:\s*this\.onMedia/)
+  assert.match(discoverSrc, /\.reuseId\(cardReuseId\(/ )
+})
+
+test('ReviewDataSource supports reload, in-place memo patching, and deletion notifications', () => {
+  const ds = new ReviewDataSource()
+  const events = []
+  const listener = {
+    onDataReloaded() { events.push(['reload']) },
+    onDataChange(idx) { events.push(['change', idx]) },
+    onDataDelete(idx) { events.push(['delete', idx]) }
+  }
+  ds.registerDataChangeListener(listener)
+
+  const m1 = { memoId: 'm1', uid: 'u1', content: 'first', type: 'text', createdAt: 1, updatedAt: 1 }
+  const m2 = { memoId: 'm2', uid: 'u1', content: 'second', type: 'text', createdAt: 2, updatedAt: 2 }
+  ds.reload([
+    { key: 'm1:0', memo: m1, status: '待复习', done: false },
+    { key: 'm2:1', memo: m2, status: '已复习 09:00', done: true }
+  ])
+  assert.equal(ds.totalCount(), 2)
+  assert.deepEqual(events, [['reload']])
+
+  events.length = 0
+  const m2Updated = { ...m2, content: 'updated second', updatedAt: 99, categoryId: 'cat1' }
+  assert.equal(ds.updateMemo(m2Updated), true)
+  assert.equal(ds.getData(1).memo.content, 'updated second')
+  assert.equal(ds.getData(1).status, '已复习 09:00')
+  assert.equal(ds.getData(1).done, true)
+  assert.equal(ds.getData(1).key, 'm2:1')
+  assert.deepEqual(events, [['change', 1]])
+
+  events.length = 0
+  assert.equal(ds.removeMemo('m1'), true)
+  assert.equal(ds.totalCount(), 1)
+  assert.equal(ds.getData(0).memo.memoId, 'm2')
+  assert.deepEqual(events, [['delete', 0]])
+
+  events.length = 0
+  assert.equal(ds.removeMemo('missing'), false)
+  assert.deepEqual(events, [])
+})
+
+test('Highlights caches daily recommendations and on-this-day for 5 minutes with force bypass on retry', () => {
+  const highlightsSrc = readFileSync(new URL('../entry/src/main/ets/discover/Highlights.ets', import.meta.url), 'utf8')
+  assert.match(highlightsSrc, /'highlights\.picks'/)
+  assert.match(highlightsSrc, /'highlights\.history'/)
+  assert.match(highlightsSrc, /memCache\.set<FeaturedNote\[\]>\(cacheKey,\s*notes,\s*300000\)/)
+  assert.match(highlightsSrc, /this\.load\(false,\s*true\)/)
+  assert.match(highlightsSrc, /this\.load\(true,\s*true\)/)
+})

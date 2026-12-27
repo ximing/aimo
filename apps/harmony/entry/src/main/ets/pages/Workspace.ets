@@ -12,7 +12,7 @@ import { User, Memo, Attachment, MemoFilter, Category } from '../core/Models'
 import { Crease, Panes, panes } from '../core/Layout'
 import { validMemoId, errorText } from '../core/Protocol'
 import { readPreference, writePreference } from '../account/Preferences'
-import { Discover } from '../discover/Discover'
+import { Discover, DiscoverController } from '../discover/Discover'
 import { FilterOptions } from '../discover/FilterOptions'
 import { Settings, SettingsController } from '../account/Settings'
 import { Editor, EditorController } from '../editor/Editor'
@@ -43,6 +43,19 @@ interface MemoUpdateReply {
   memo?: Memo
 }
 
+interface CreateCategoryRequest {
+  name: string
+  color: string
+}
+
+interface CreatedCategoryReply {
+  category: Category
+}
+
+const CATEGORY_COLORS: string[] = [
+  '#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#6366f1'
+]
+
 export class WorkspaceController {
   back: () => boolean = () => false
   hide: () => void = () => {}
@@ -57,7 +70,7 @@ export struct Workspace {
   @StorageProp('folds') @Watch('measure') private folds: Crease[] = []
   @StorageLink('openFromPush') @Watch('consumePush') private pending: string = ''
   @StorageProp('incomingCount') @Watch('consumePush') private incomingCount: number = 0
-  @StorageProp('workspaceActive') @Watch('refreshCards') private foreground: number = 0
+  @StorageProp('workspaceActive') @Watch('onForeground') private foreground: number = 0
   @State private draft?: string = undefined
   @State private layout: Panes = new Panes()
   @State private route: string = ''
@@ -69,6 +82,9 @@ export struct Workspace {
   @State private editing: string = ''
   @State private busy: boolean = false
   @State private moving?: Memo = undefined
+  @State private newCategoryName: string = ''
+  @State private newCategoryColor: string = '#22c55e'
+  @State private creatingMoveCategory: boolean = false
   @State private drawerOpen: boolean = false
   @State private filterOpen: boolean = false
   @State private showShortcuts: boolean = false
@@ -85,6 +101,7 @@ export struct Workspace {
   private readonly settings: SettingsController = new SettingsController()
   private readonly viewer: ViewerController = new ViewerController()
   private readonly timeline: TimelineController = new TimelineController()
+  private readonly discover: DiscoverController = new DiscoverController()
   private active: boolean = true
 
   aboutToAppear(): void {
@@ -109,8 +126,12 @@ export struct Workspace {
     this.controller.hide = () => {}
   }
 
-  private refreshCards(): void {
-    if (this.active) refreshWidgets(this.getUIContext().getHostContext() as common.UIAbilityContext, this.user.uid)
+  private onForeground(): void {
+    this.refreshCards(false)
+  }
+
+  private refreshCards(force: boolean = false): void {
+    if (this.active) refreshWidgets(this.getUIContext().getHostContext() as common.UIAbilityContext, this.user.uid, force)
   }
 
   private findDraft(): void {
@@ -176,11 +197,17 @@ export struct Workspace {
     return this.history[this.history.length - 1] || ''
   }
 
-  private open(id: string, follow: boolean = false): void {
-    if (!validMemoId(id) || id === this.selected() || this.editing) return
+  private open(id: string, follow: boolean = false, clearRoute: boolean = false): void {
+    if (!validMemoId(id) || this.editing) return
+    if (id === this.selected()) {
+      if (clearRoute) this.route = ''
+      return
+    }
     this.drawerOpen = false
     this.filterOpen = false
-    if (this.route && this.route !== 'search') this.route = ''
+    if (clearRoute || (this.route && this.route !== 'search' && this.route !== 'reviews' && this.route !== 'insights')) {
+      this.route = ''
+    }
     this.history = follow ? this.history.concat([id]) : [id]
   }
 
@@ -248,10 +275,9 @@ export struct Workspace {
   }
 
   private consumePush(): void {
-    if (!this.active || this.busy || this.media.length > 0 || !!this.moving || this.editing) return
+    if (!this.active || this.busy || this.media.length > 0 || !!this.moving || this.editing || this.route === 'settings') return
     const item = peekImport()
     if (item) {
-      if (this.route === 'settings') return
       this.drawerOpen = false
       this.filterOpen = false
       this.showShortcuts = false
@@ -268,7 +294,14 @@ export struct Workspace {
     else if (target === '@compose') this.openEditor('text')
     else if (target === '@insights') this.show('insights')
     else if (target === '@review') this.show('reviews')
-    else this.open(target)
+    else this.open(target, false, true)
+  }
+
+  private closeCategoryPicker(): void {
+    this.moving = undefined
+    this.creatingMoveCategory = false
+    this.newCategoryName = ''
+    this.newCategoryColor = CATEGORY_COLORS[0]
   }
 
   private back(): boolean {
@@ -277,7 +310,7 @@ export struct Workspace {
     else if (this.showShortcuts) this.showShortcuts = false
     else if (this.filterOpen) this.filterOpen = false
     else if (this.drawerOpen) this.drawerOpen = false
-    else if (this.moving) this.moving = undefined
+    else if (this.moving) this.closeCategoryPicker()
     else if (this.editing) this.editor.back()
     else if (this.history.length) this.history = this.history.slice(0, -1)
     else if (this.route === 'settings') this.settings.back()
@@ -317,12 +350,21 @@ export struct Workspace {
     if (saved) {
       memCache.invalidate('activity')
       memCache.invalidate('categories')
+      memCache.invalidate('tags')
+      memCache.invalidate('reviews.')
+      memCache.invalidate('highlights.')
       this.revision++
       if (saved.pending) {
         this.history = []
         this.route = ''
-      } else if (saved.memoId !== this.selected()) this.open(saved.memoId, !!this.selected())
+      } else if (saved.memoId !== this.selected()) {
+        this.open(saved.memoId, !!this.selected())
+      } else {
+        this.detailRevision++
+      }
+      if (!saved.pending) this.discover.patch(saved)
       this.loadCategories(true)
+      this.refreshCards(true)
     }
     // Allow ArkUI to remove the closed editor before mounting the next share.
     setTimeout(() => this.consumePush(), 50)
@@ -361,13 +403,20 @@ export struct Workspace {
             await api.delete<Object>('/memos/' + encodeURIComponent(item.memoId))
             offline.forget(item.memoId)
             memCache.invalidate('activity')
+            memCache.invalidate('reviews.')
+            memCache.invalidate('highlights.')
             this.history = this.history.filter((id: string) => id !== item.memoId)
             this.timeline.remove(item.memoId)
+            this.discover.remove(item.memoId)
+            this.refreshCards(true)
             this.toast('笔记已删除')
           })
         } }
       })
     } else if (name === 'category') {
+      this.creatingMoveCategory = false
+      this.newCategoryName = ''
+      this.newCategoryColor = CATEGORY_COLORS[0]
       this.moving = item
       this.loadCategories()
     } else if (name === 'visibility') {
@@ -393,6 +442,8 @@ export struct Workspace {
         }
         offline.remember([updated])
         this.timeline.patch(updated)
+        this.discover.patch(updated)
+        memCache.invalidate('reviews.')
         if (this.selected() === item.memoId) this.detailRevision++
         this.toast(updated.isPublic ? '已设为公开' : '已设为私密')
       })
@@ -404,33 +455,57 @@ export struct Workspace {
     }
   }
 
+  private async applyCategoryMove(item: Memo, categoryId: string | null): Promise<void> {
+    // The controller requires content on PUT. Refetch first so a stale card cannot overwrite the latest body.
+    const path = '/memos/' + encodeURIComponent(item.memoId)
+    const current = await api.get<Memo>(path)
+    const request: MoveRequest = { content: current.content, categoryId: categoryId }
+    const reply = await api.put<MemoUpdateReply>(path, request)
+    const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
+      memoId: current.memoId,
+      uid: current.uid,
+      content: current.content,
+      type: current.type,
+      categoryId: categoryId || undefined,
+      isPublic: current.isPublic,
+      source: current.source,
+      attachments: current.attachments,
+      relations: current.relations,
+      tags: current.tags,
+      createdAt: current.createdAt,
+      updatedAt: Date.now()
+    }
+    offline.remember([updated])
+    this.timeline.patch(updated)
+    this.discover.patch(updated)
+    memCache.invalidate('reviews.')
+    if (this.selected() === item.memoId) this.detailRevision++
+    this.closeCategoryPicker()
+  }
+
   private move(categoryId: string | null): void {
     const item = this.moving
     if (!item) return
     this.run(async () => {
-      // The controller requires content on PUT. Refetch first so a stale card cannot overwrite the latest body.
-      const path = '/memos/' + encodeURIComponent(item.memoId)
-      const current = await api.get<Memo>(path)
-      const request: MoveRequest = { content: current.content, categoryId: categoryId }
-      const reply = await api.put<MemoUpdateReply>(path, request)
-      const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
-        memoId: current.memoId,
-        uid: current.uid,
-        content: current.content,
-        type: current.type,
-        categoryId: categoryId || undefined,
-        isPublic: current.isPublic,
-        source: current.source,
-        attachments: current.attachments,
-        relations: current.relations,
-        tags: current.tags,
-        createdAt: current.createdAt,
-        updatedAt: Date.now()
+      await this.applyCategoryMove(item, categoryId)
+      this.toast('分类已更新')
+    })
+  }
+
+  private createAndMoveCategory(): void {
+    const item = this.moving
+    const name = this.newCategoryName.trim()
+    if (!item || !name) return
+    this.run(async () => {
+      const body: CreateCategoryRequest = { name: name, color: this.newCategoryColor }
+      const created = (await api.post<CreatedCategoryReply>('/categories', body)).category
+      memCache.invalidate('categories')
+      if (this.active) {
+        this.categories = this.categories.concat([created])
+        this.creatingMoveCategory = false
+        this.newCategoryName = ''
       }
-      offline.remember([updated])
-      this.timeline.patch(updated)
-      if (this.selected() === item.memoId) this.detailRevision++
-      this.moving = undefined
+      await this.applyCategoryMove(item, created.categoryId)
       this.toast('分类已更新')
     })
   }
@@ -514,10 +589,84 @@ export struct Workspace {
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .edgeEffect(AScroll.edge, AScroll.nested)
+
+        Divider().color($r('app.color.line'))
+
+        if (this.creatingMoveCategory) {
+          Column({ space: 10 }) {
+            TextInput({ text: this.newCategoryName, placeholder: '输入新分类名称' })
+              .maxLength(20)
+              .height(40)
+              .fontSize(14)
+              .fontColor($r('app.color.ink'))
+              .placeholderColor($r('app.color.muted'))
+              .backgroundColor($r('app.color.surface_muted'))
+              .borderRadius(ARadius.sm + 2)
+              .enterKeyType(EnterKeyType.Done)
+              .enabled(!this.busy)
+              .onChange((value: string) => { this.newCategoryName = value })
+              .onSubmit(() => this.createAndMoveCategory())
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(CATEGORY_COLORS, (value: string) => {
+                Button(this.newCategoryColor === value ? '✓' : '', { type: ButtonType.Circle })
+                  .width(26)
+                  .height(26)
+                  .fontSize(13)
+                  .fontColor(Color.White)
+                  .backgroundColor(value)
+                  .margin({ right: 8, bottom: 4 })
+                  .accessibilityText('分类颜色 ' + value)
+                  .enabled(!this.busy)
+                  .onClick(() => { this.newCategoryColor = value })
+              }, (value: string) => value)
+            }
+
+            Row({ space: 8 }) {
+              Blank()
+              Button('取消', { type: ButtonType.Capsule })
+                .fontSize(13)
+                .height(32)
+                .backgroundColor($r('app.color.surface_muted'))
+                .fontColor($r('app.color.ink_secondary'))
+                .enabled(!this.busy)
+                .onClick(() => {
+                  this.creatingMoveCategory = false
+                  this.newCategoryName = ''
+                })
+              Button('创建并移入', { type: ButtonType.Capsule })
+                .fontSize(13)
+                .height(32)
+                .padding({ left: 14, right: 14 })
+                .fontColor(Color.White)
+                .backgroundColor($r('app.color.accent'))
+                .enabled(!this.busy && this.newCategoryName.trim().length > 0)
+                .onClick(() => this.createAndMoveCategory())
+            }.width('100%')
+          }
+          .width('100%')
+          .padding({ top: 2 })
+        } else {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(15).fontColor([$r('app.color.link')])
+            Text('新建分类')
+              .fontSize(14.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.link'))
+          }
+          .width('100%')
+          .height(42)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(ARadius.md)
+          .backgroundColor($r('app.color.tint'))
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => { this.creatingMoveCategory = true })
+        }
       }
       .width('86%')
-      .height('68%')
-      .constraintSize({ maxWidth: 380, maxHeight: 460 })
+      .height('72%')
+      .constraintSize({ maxWidth: 380, maxHeight: 540 })
       .padding(16)
       .borderRadius(ARadius.xl)
       .backgroundColor($r('app.color.panel'))
@@ -708,9 +857,9 @@ export struct Workspace {
         controller: this.timeline,
         onSynced: () => {
           this.revision++
-          this.refreshCards()
+          this.refreshCards(true)
         },
-        onRefreshed: () => this.refreshCards(),
+        onRefreshed: () => this.refreshCards(true),
         onMenu: () => { this.drawerOpen = true },
         onFilter: () => { this.filterOpen = true },
         selected: this.selected(), categories: this.categories, filter: this.filter, revision: this.revision,
@@ -724,7 +873,10 @@ export struct Workspace {
         ForEach([this.route], (value: string) => {
           Discover({
             mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
+            controller: this.discover,
             onApply: (filter: MemoFilter) => this.apply(filter), onOpen: (id: string) => this.open(id),
+            onAction: (name: string, item: Memo) => this.action(name, item),
+            onMedia: (files: Attachment[], index: number) => this.view(files, index),
             onBack: () => this.show('')
           })
         }, (value: string) => value)
@@ -785,7 +937,7 @@ export struct Workspace {
             onAction: (name: string, item: Memo) => this.action(name, item),
             onMedia: (files: Attachment[], index: number) => this.view(files, index)
           })
-        }, (id: string) => id + ':' + this.revision + ':' + this.detailRevision)
+        }, (id: string) => id + ':' + this.detailRevision)
       } else if (this.route === 'settings') {
         Settings({
           user: this.user, controller: this.settings, onUpdated: this.onProfile, onLogout: this.onLogout,
@@ -798,7 +950,10 @@ export struct Workspace {
         ForEach([this.route], (value: string) => {
           Discover({
             mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
+            controller: this.discover,
             onApply: (filter: MemoFilter) => this.apply(filter), onOpen: (id: string) => this.open(id),
+            onAction: (name: string, item: Memo) => this.action(name, item),
+            onMedia: (files: Attachment[], index: number) => this.view(files, index),
             onBack: () => this.show('')
           })
         }, (value: string) => value)

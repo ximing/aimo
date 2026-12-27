@@ -39,12 +39,27 @@ export struct Highlights {
     this.generation++
   }
 
-  private async load(old: boolean): Promise<void> {
+  private async load(old: boolean, force: boolean = false): Promise<void> {
     const req = this.generation
+    const cacheKey = old ? 'highlights.history' : 'highlights.picks'
+    if (!force) {
+      const cached = memCache.get<FeaturedNote[]>(cacheKey)
+      if (cached) {
+        if (old) {
+          this.history = cached
+          this.historyFailed = false
+        } else {
+          this.picks = cached
+          this.picksFailed = false
+        }
+        return
+      }
+    }
     this.pending++
     try {
       const path = old ? '/insights/on-this-day' : '/insights/daily-recommendations'
       const notes = (await api.get<FeaturedList>(path)).items
+      memCache.set<FeaturedNote[]>(cacheKey, notes, 300000)
       if (this.disposed || req !== this.generation) return
       if (old) {
         this.history = notes
@@ -166,10 +181,10 @@ export struct Highlights {
           .height(34)
           .onClick(() => {
             if (this.picksFailed) {
-              this.load(false)
+              this.load(false, true)
             }
             if (this.historyFailed) {
-              this.load(true)
+              this.load(true, true)
             }
           })
       }

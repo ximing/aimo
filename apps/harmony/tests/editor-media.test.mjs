@@ -14,8 +14,8 @@ function moduleUrl(source) {
 // The recorder lifecycle runs unchanged, with fake device handles and permissions.
 const protocol = moduleUrl(code('core/Protocol'))
 const data = moduleUrl(code('editor/EditorData').replace("'../core/Protocol'", "'" + protocol + "'"))
-const kitBindings = 'export const abilityAccessCtrl = {}, media = {}, fileIo = {};\n'
-const { VoiceCapture, discardRecording, abilityAccessCtrl, media, fileIo } = await import(moduleUrl(
+const kitBindings = 'export const abilityAccessCtrl = {}, media = {}, fileIo = {}, picker = {}, fileUri = {}, camera = {}, cameraPicker = {}, photoAccessHelper = {};\n'
+const { VoiceCapture, discardRecording, pickFiles, abilityAccessCtrl, media, fileIo, picker, fileUri } = await import(moduleUrl(
   kitBindings + code('editor/EditorMedia')
     .replace(/^import .* from '@kit\..*$/gm, '')
     .replace("import { storagePath } from './ImportFiles';", "const storagePath=(dir,name)=>dir+'/'+name;")
@@ -187,4 +187,33 @@ test('copySelection compresses images, replaces original on change, and falls ba
   const pdf = await nonImage.copySelection('/files', 'file://docs/a.pdf', 'a.pdf', 'application/pdf')
   assert.equal(nonImage.compressCalls.length, 0)
   assert.equal(pdf.mime, 'application/pdf')
+})
+
+test('pickFiles handles ocr-pdf via DocumentViewPicker with single .pdf filter', async () => {
+  const selectCalls = []
+  picker.DocumentViewPicker = class {
+    constructor(ctx) { this.ctx = ctx }
+    async select(options) {
+      selectCalls.push({ ctx: this.ctx, options })
+      return ['file://docs/notes/paper.pdf']
+    }
+  }
+  fileUri.FileUri = class {
+    constructor(uri) { this.name = uri.split('/').at(-1) }
+  }
+
+  const picked = await pickFiles(context, 'ocr-pdf', 9)
+  assert.equal(selectCalls.length, 1)
+  assert.equal(selectCalls[0].ctx, context)
+  assert.deepEqual(selectCalls[0].options, { maxSelectNumber: 1, fileSuffixFilters: ['.pdf'] })
+  assert.equal(picked.length, 1)
+  assert.equal(picked[0].name, 'paper.pdf')
+  assert.equal(picked[0].mime, 'application/pdf')
+
+  // Fallback name keeps .pdf MIME even if FileUri throws.
+  fileUri.FileUri = class { constructor() { throw new Error('no metadata') } }
+  const fallback = await pickFiles(context, 'ocr-pdf', 9)
+  assert.equal(fallback.length, 1)
+  assert.match(fallback[0].name, /^document-\d+\.pdf$/)
+  assert.equal(fallback[0].mime, 'application/pdf')
 })
