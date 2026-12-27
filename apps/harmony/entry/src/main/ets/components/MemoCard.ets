@@ -79,48 +79,52 @@ export struct MemoCard {
 
   build() {
     Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Text(relativeStamp(this.memo.createdAt))
-          .fontSize(AType.caption)
-          .fontColor($r('app.color.muted'))
-          .maxLines(1)
-        if (this.memo.isPublic) {
-          Text('公开')
-            .fontSize(10.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.link'))
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .backgroundColor($r('app.color.tint'))
-            .borderRadius(ARadius.pill)
-        }
-        Blank()
-        if (this.onAction) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.more'))
-              .fontSize(18)
-              .fontColor([$r('app.color.muted')])
+      Column() {
+        Row({ space: 8 }) {
+          Text(relativeStamp(this.memo.createdAt))
+            .fontSize(AType.caption)
+            .fontColor($r('app.color.muted'))
+            .maxLines(1)
+          if (this.memo.isPublic) {
+            Text('公开')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.link'))
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .backgroundColor($r('app.color.tint'))
+              .borderRadius(ARadius.pill)
           }
-          .width(32)
-          .height(32)
-          .padding(0)
-          .backgroundColor(Color.Transparent)
-          .stateStyles({
-            pressed: {
-              .backgroundColor($r('app.color.pressed'))
+          Blank()
+          if (this.onAction) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.more'))
+                .fontSize(18)
+                .fontColor([$r('app.color.muted')])
             }
-          })
-          .accessibilityText('笔记操作')
-          .bindMenu(this.actions)
-        }
-      }.width('100%').alignItems(VerticalAlign.Center)
+            .width(32)
+            .height(32)
+            // Let the 32 vp tap target extend beyond the 20 vp date row.
+            .margin({ top: -6, bottom: -6 })
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .stateStyles({
+              pressed: {
+                .backgroundColor($r('app.color.pressed'))
+              }
+            })
+            .accessibilityText('笔记操作')
+            .bindMenu(this.actions)
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
 
-      Text(this.memo.content || '附件笔记')
-        .fontSize(AType.body)
-        .lineHeight(24.5)
-        .fontColor($r('app.color.ink'))
-        .maxLines(this.expanded ? 10000 : 6)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
+        Text(this.memo.content || '附件笔记')
+          .fontSize(AType.body)
+          .lineHeight(24.5)
+          .fontColor($r('app.color.ink'))
+          .maxLines(this.expanded ? 10000 : 6)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
 
       if (this.isLong()) {
         Text(this.expanded ? '收起' : '展开全文')
