@@ -9,6 +9,7 @@ import { config } from '../config/config.js';
 import { PushDeviceV1Controller } from '../controllers/v1/push-device.controller.js';
 import { getDatabase } from '../db/connection.js';
 import {
+  harmonyAccountFiles,
   harmonyMessageBody,
   harmonyPushConfigured,
   sendHarmonyPush,
@@ -25,7 +26,7 @@ jest.mock('node:fs/promises', () => ({
 jest.mock('../config/config.js', () => ({
   config: {
     huawei: { clientId: 'android', clientSecret: 'test' },
-    harmonyPush: { projectId: '123456', serviceAccountFile: 'mock.json' },
+    harmonyPush: { projectId: '123456', serviceAccountFile: 'mock.json', extraAccountFiles: '' },
   },
 }));
 jest.mock('../services/huawei-push.js', () => ({
@@ -49,6 +50,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   config.harmonyPush.projectId = '123456';
   config.harmonyPush.serviceAccountFile = 'mock.json';
+  config.harmonyPush.extraAccountFiles = '';
   config.huawei.clientId = 'android';
   (readFile as jest.Mock).mockResolvedValue(
     JSON.stringify({
@@ -194,6 +196,54 @@ it('routes both devices independently and removes invalid HarmonyOS tokens only'
   select.mockResolvedValueOnce([]);
   await service.deliver('u1', message);
   expect(dialect.sqlToQuery(select.mock.calls[1][0]).params).toEqual(['u1', 'harmonyos']);
+});
+
+it('tries the test-project account only after the store project rejects the token', async () => {
+  config.harmonyPush.extraAccountFiles = 'extra.json';
+  const storeKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  (readFile as jest.Mock).mockImplementation(async (path: string) =>
+    JSON.stringify({
+      key_id: 'key',
+      sub_account: 'account',
+      private_key: storeKey,
+      project_id: path === 'extra.json' ? '101653523866343207' : '123456',
+    })
+  );
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ code: '80300007' }))
+    .mockResolvedValueOnce(Response.json({ code: '80000000' }));
+  expect(await sendHarmonyPush(message)).toEqual({ ok: true });
+  expect(jest.mocked(fetch).mock.calls.map(call => call[0])).toEqual([
+    'https://push-api.cloud.huawei.com/v3/123456/messages:send',
+    'https://push-api.cloud.huawei.com/v3/101653523866343207/messages:send',
+  ]);
+  expect(harmonyAccountFiles('mock.json', 'extra.json, mock.json')).toEqual([
+    'mock.json',
+    'extra.json',
+  ]);
+});
+
+it('keeps a token invalid only after every configured project rejects it', async () => {
+  config.harmonyPush.extraAccountFiles = 'extra.json';
+  (readFile as jest.Mock).mockImplementation(async (path: string) =>
+    JSON.stringify({
+      key_id: 'key',
+      sub_account: 'account',
+      private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      project_id: path === 'extra.json' ? '999000111' : '123456',
+    })
+  );
+  jest.mocked(fetch).mockImplementation(async () => Response.json({ code: '80300007' }));
+  expect(await sendHarmonyPush(message)).toMatchObject({ ok: false, invalidToken: true });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('does not call another project when the store project accepts the token', async () => {
+  config.harmonyPush.extraAccountFiles = 'extra.json';
+  expect(await sendHarmonyPush(message)).toEqual({ ok: true });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(readFile).toHaveBeenCalledTimes(1);
 });
 
 it('does not report a network/auth failure as a dead device', async () => {
