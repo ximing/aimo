@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { activeVerifier, browserCode, callbackPrefix } from '../entry/src/main/ets/core/LoginAttempt.ts'
 
 test('only the registered application return link carries an eight-digit code', () => {
@@ -25,4 +26,15 @@ test('only an unexpired login attempt survives application restart', () => {
   assert.equal(activeVerifier(saved,start-1),'')
   assert.equal(activeVerifier(saved+'1',start),'')
   assert.equal(activeVerifier('',start),'')
+})
+
+test('openSignIn wraps crypto initialization failures cleanly', async () => {
+  const attemptUrl = new URL('../entry/src/main/ets/core/LoginAttempt.ts', import.meta.url).href
+  const src = readFileSync(new URL('../entry/src/main/ets/core/UnifiedLogin.ets', import.meta.url), 'utf8')
+    .replace(/^import .* from '@kit\..*$/gm, '')
+    .replace("'./LoginAttempt'", "'" + attemptUrl + "'")
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(src)).toString('base64'))
+  globalThis.cryptoFramework = { createRandom: () => { throw new Error('boom') } }
+  globalThis.util = { TextEncoder: { create: () => ({ encodeInto: s => new TextEncoder().encode(s) }) } }
+  await assert.rejects(() => mod.openSignIn({ openLink: async () => {} }), /无法初始化安全登录请求/)
 })

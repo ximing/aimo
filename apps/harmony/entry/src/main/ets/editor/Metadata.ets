@@ -1,5 +1,6 @@
 import { api } from '../core/Api';
 import { Category, Memo, MemoPage, Tag } from '../core/Models';
+import { ARadius } from '../design/Tokens';
 
 interface CategoryList {
   categories: Category[];
@@ -159,13 +160,15 @@ export struct Metadata {
 
   @Builder
   private chip(label: string, selected: boolean, action: () => void) {
-    Button(label)
-      .height(34)
-      .fontSize(13)
-      .fontColor(selected ? Color.White : $r('app.color.link'))
-      .backgroundColor(selected ? $r('app.color.accent') : $r('app.color.tint'))
-      .padding({ left: 12, right: 12 })
-      .margin({ right: 7, bottom: 7 })
+    Button(label, { type: ButtonType.Normal })
+      .height(30)
+      .fontSize(12.5)
+      .fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(selected ? Color.White : $r('app.color.ink_secondary'))
+      .backgroundColor(selected ? $r('app.color.accent') : $r('app.color.surface_muted'))
+      .borderRadius(ARadius.sm)
+      .padding({ left: 10, right: 10 })
+      .margin({ right: 6, bottom: 7 })
       .constraintSize({ maxWidth: '100%' })
       .onClick(action)
   }
@@ -173,15 +176,28 @@ export struct Metadata {
   @Builder
   private heading(label: string, value: string, key: string) {
     Row({ space: 8 }) {
-      Text(label).fontSize(15).fontColor($r('app.color.ink'))
-      Text(value).fontSize(14).fontColor($r('app.color.muted')).textAlign(TextAlign.End)
-        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.panel === key ? '收起' : '选择').fontSize(14).fontColor($r('app.color.link'))
+      Text(label)
+        .fontSize(14.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.ink'))
+      Text(value)
+        .fontSize(13.5)
+        .fontColor($r('app.color.muted'))
+        .textAlign(TextAlign.End)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.panel === key ? '收起 ▴' : '选择 ▾')
+        .fontSize(13)
+        .fontColor($r('app.color.link'))
     }
     .height(46)
     .width('100%')
+    .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      this.panel = this.panel === key ? '' : key;
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+        this.panel = this.panel === key ? '' : key;
+      });
       if (this.panel === 'relations') {
         this.findMemos();
       }
@@ -190,74 +206,133 @@ export struct Metadata {
 
   @Builder
   private categoryPicker() {
-    if (this.categoryError) {
-      Text(this.categoryError).fontSize(13).fontColor($r('app.color.danger')).onClick(() => this.loadCategories())
-    }
-    Flex({ wrap: FlexWrap.Wrap }) {
-      this.chip('未分类', !this.categoryId, () => this.chooseCategory(''))
-      ForEach(this.categories, (item: Category) => {
-        this.chip(item.name, item.categoryId === this.categoryId, () => this.chooseCategory(item.categoryId))
-      }, (item: Category) => item.categoryId)
-    }.width('100%')
-    Row({ space: 8 }) {
-      TextInput({ text: this.categoryInput, placeholder: '新分类名称' }).layoutWeight(1)
-        .fontSize(14).maxLength(20).enterKeyType(EnterKeyType.Done)
-        .onChange((text: string) => this.categoryInput = text)
-        .onSubmit(() => this.createCategory())
-      Button(this.creatingCategory ? '创建中' : '新建').fontSize(14).backgroundColor($r('app.color.accent'))
-        .fontColor(Color.White).enabled(!!this.categoryInput.trim()).onClick(() => this.createCategory())
-    }.width('100%').margin({ bottom: 10 })
+    Column({ space: 8 }) {
+      if (this.categoryError) {
+        Text(this.categoryError)
+          .fontSize(12.5)
+          .fontColor($r('app.color.danger'))
+          .onClick(() => this.loadCategories())
+      }
+      Flex({ wrap: FlexWrap.Wrap }) {
+        this.chip('未分类', !this.categoryId, () => this.chooseCategory(''))
+        ForEach(this.categories, (item: Category) => {
+          this.chip(item.name, item.categoryId === this.categoryId, () => this.chooseCategory(item.categoryId))
+        }, (item: Category) => item.categoryId)
+      }.width('100%')
+      Row({ space: 8 }) {
+        TextInput({ text: this.categoryInput, placeholder: '输入新分类名称' })
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(13.5)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.muted'))
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(ARadius.sm + 2)
+          .maxLength(20)
+          .enterKeyType(EnterKeyType.Done)
+          .onChange((text: string) => this.categoryInput = text)
+          .onSubmit(() => this.createCategory())
+        Button(this.creatingCategory ? '创建中' : '新建', { type: ButtonType.Normal })
+          .fontSize(13)
+          .height(38)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(ARadius.sm + 2)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .enabled(!!this.categoryInput.trim())
+          .onClick(() => this.createCategory())
+      }.width('100%').padding({ bottom: 10 })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private tagPicker() {
-    Row({ space: 8 }) {
-      TextInput({ text: this.tagInput, placeholder: '查找或输入新标签' }).fontSize(14).layoutWeight(1)
-        .maxLength(50).enterKeyType(EnterKeyType.Done)
-        .onChange((text: string) => this.tagInput = text)
-        .onSubmit(() => this.selectTag(this.tagInput))
-      Button('添加').fontSize(14).backgroundColor($r('app.color.accent')).fontColor(Color.White)
-        .enabled(!!this.tagInput.trim()).onClick(() => this.selectTag(this.tagInput))
-    }.width('100%').margin({ bottom: 10 })
-    if (this.tagError) {
-      Text(this.tagError).fontSize(13).fontColor($r('app.color.danger')).onClick(() => this.loadTags())
-    }
-    Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(this.availableTags(), (tag: Tag) => {
-        this.chip('#' + tag.name, false, () => this.selectTag(tag.name))
-      }, (tag: Tag) => tag.tagId)
-    }.width('100%')
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.tagInput, placeholder: '查找或输入新标签' })
+          .fontSize(13.5)
+          .height(38)
+          .layoutWeight(1)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.muted'))
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(ARadius.sm + 2)
+          .maxLength(50)
+          .enterKeyType(EnterKeyType.Done)
+          .onChange((text: string) => this.tagInput = text)
+          .onSubmit(() => this.selectTag(this.tagInput))
+        Button('添加', { type: ButtonType.Normal })
+          .fontSize(13)
+          .height(38)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(ARadius.sm + 2)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .enabled(!!this.tagInput.trim())
+          .onClick(() => this.selectTag(this.tagInput))
+      }.width('100%')
+      if (this.tagError) {
+        Text(this.tagError).fontSize(12.5).fontColor($r('app.color.danger')).onClick(() => this.loadTags())
+      }
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.availableTags(), (tag: Tag) => {
+          this.chip('#' + tag.name, false, () => this.selectTag(tag.name))
+        }, (tag: Tag) => tag.tagId)
+      }.width('100%').padding({ bottom: 6 })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private relationPicker() {
-    Row({ space: 8 }) {
-      TextInput({ text: this.search, placeholder: '查找要引用的笔记' }).fontSize(14).layoutWeight(1)
-        .enterKeyType(EnterKeyType.Search)
-        .onChange((text: string) => {
-          this.search = text;
-          this.requestId++;
-          this.results = [];
-          this.searchStatus = '';
-        })
-        .onSubmit(() => this.findMemos())
-      Button('搜索').fontSize(14).backgroundColor($r('app.color.accent')).fontColor(Color.White)
-        .onClick(() => this.findMemos())
-    }.width('100%').margin({ bottom: 10 })
-    if (this.searchStatus) {
-      Text(this.searchStatus).fontSize(13).fontColor($r('app.color.muted')).margin({ bottom: 8 })
-    }
-    ForEach(this.results, (item: Memo) => {
-      Text(item.content).fontColor($r('app.color.ink')).fontSize(14).maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%').padding(12).backgroundColor($r('app.color.paper'))
-        .borderRadius(12).margin({ bottom: 6 })
-        .onClick(() => {
-          this.relations = this.relations.concat([item]);
-          this.dirty = true;
-          this.panel = '';
-        })
-    }, (item: Memo) => item.memoId)
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.search, placeholder: '查找要引用的笔记' })
+          .fontSize(13.5)
+          .height(38)
+          .layoutWeight(1)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.muted'))
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(ARadius.sm + 2)
+          .enterKeyType(EnterKeyType.Search)
+          .onChange((text: string) => {
+            this.search = text;
+            this.requestId++;
+            this.results = [];
+            this.searchStatus = '';
+          })
+          .onSubmit(() => this.findMemos())
+        Button('搜索', { type: ButtonType.Normal })
+          .fontSize(13)
+          .height(38)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(ARadius.sm + 2)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .onClick(() => this.findMemos())
+      }.width('100%')
+      if (this.searchStatus) {
+        Text(this.searchStatus).fontSize(12.5).fontColor($r('app.color.muted')).margin({ bottom: 6 })
+      }
+      ForEach(this.results, (item: Memo) => {
+        Text(item.content)
+          .fontColor($r('app.color.ink'))
+          .fontSize(13.5)
+          .lineHeight(20)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .padding(11)
+          .backgroundColor($r('app.color.paper'))
+          .borderRadius(ARadius.md)
+          .border({ width: 0.8, color: $r('app.color.line') })
+          .onClick(() => {
+            this.relations = this.relations.concat([item]);
+            this.dirty = true;
+            this.panel = '';
+          })
+      }, (item: Memo) => item.memoId)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 10 })
   }
 
   build() {
@@ -267,11 +342,21 @@ export struct Metadata {
         this.categoryPicker()
       }
       Divider().color($r('app.color.line'))
-      this.heading('标签', this.selectedTags.length ? this.selectedTags.length + ' 个' : '', 'tags')
+
+      this.heading('标签', this.selectedTags.length ? this.selectedTags.length + ' 个' : '未添加', 'tags')
       if (this.selectedTags.length > 0) {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.selectedTags, (tag: string) => {
-            this.chip('#' + tag + '  ×', true, () => {
+            Row({ space: 4 }) {
+              Text('#' + tag).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.link'))
+              Text('×').fontSize(14).fontColor($r('app.color.link')).opacity(0.7)
+            }
+            .height(28)
+            .padding({ left: 10, right: 8 })
+            .backgroundColor($r('app.color.tint'))
+            .borderRadius(ARadius.sm)
+            .margin({ right: 6, bottom: 8 })
+            .onClick(() => {
               this.selectedTags = this.selectedTags.filter((name: string) => name !== tag);
               this.dirty = true;
             })
@@ -282,53 +367,89 @@ export struct Metadata {
         this.tagPicker()
       }
       Divider().color($r('app.color.line'))
-      this.heading('引用', this.relations.length ? this.relations.length + ' 篇' : '', 'relations')
+
+      this.heading('引用', this.relations.length ? this.relations.length + ' 篇' : '无', 'relations')
       ForEach(this.relations, (item: Memo) => {
         Row({ space: 8 }) {
-          Text(item.content).fontSize(14).fontColor($r('app.color.ink')).maxLines(2).layoutWeight(1)
+          Row().width(2.5).height(26).borderRadius(2).backgroundColor($r('app.color.accent'))
+          Text(item.content)
+            .fontSize(13.5)
+            .lineHeight(19)
+            .fontColor($r('app.color.ink'))
+            .maxLines(2)
+            .layoutWeight(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('移除').fontColor($r('app.color.muted')).fontSize(14).backgroundColor(Color.Transparent)
+          Button('×', { type: ButtonType.Circle })
+            .width(28)
+            .height(28)
+            .fontColor($r('app.color.muted'))
+            .fontSize(16)
+            .backgroundColor(Color.Transparent)
             .onClick(() => {
               this.relations = this.relations.filter((entry: Memo) => entry.memoId !== item.memoId);
               this.dirty = true;
               this.panel = '';
             })
-        }.width('100%').padding({ left: 12, top: 5, bottom: 5 })
-        .backgroundColor($r('app.color.tint')).borderRadius(12).margin({ bottom: 8 })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 6, top: 7, bottom: 7 })
+        .backgroundColor($r('app.color.tint'))
+        .borderRadius(ARadius.md)
+        .margin({ bottom: 8 })
       }, (item: Memo) => item.memoId)
       if (this.panel === 'relations') {
         this.relationPicker()
       }
       Divider().color($r('app.color.line'))
+
       Row({ space: 12 }) {
-        Text('来源').fontSize(15).fontColor($r('app.color.ink'))
+        Text('来源')
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink'))
         TextInput({ text: this.source, placeholder: '可选，粘贴网页链接' })
-          .layoutWeight(1).fontSize(14).maxLength(500).type(InputType.URL)
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(13.5)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.muted'))
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(ARadius.sm + 2)
+          .maxLength(500)
+          .type(InputType.URL)
           .onChange((text: string) => {
             this.source = text;
             this.dirty = true;
           })
-      }.width('100%').padding({ top: 10, bottom: 10 })
+      }.width('100%').padding({ top: 10, bottom: 10 }).alignItems(VerticalAlign.Center)
       Divider().color($r('app.color.line'))
+
       Row({ space: 8 }) {
-        Column({ space: 4 }) {
-          Text('公开笔记').fontSize(15).fontColor($r('app.color.ink'))
+        Column({ space: 3 }) {
+          Text('公开笔记')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ink'))
           Text(this.isPublic ? '获得链接的人可查看笔记和附件' : '仅自己可见')
-            .fontSize(12).fontColor(this.isPublic ? $r('app.color.danger') : $r('app.color.muted'))
+            .fontSize(12)
+            .fontColor(this.isPublic ? $r('app.color.amber_fg') : $r('app.color.muted'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Toggle({ type: ToggleType.Switch, isOn: this.isPublic }).selectedColor($r('app.color.accent'))
+        Toggle({ type: ToggleType.Switch, isOn: this.isPublic })
+          .selectedColor($r('app.color.accent'))
           .accessibilityText('公开笔记')
           .onChange((checked: boolean) => {
             this.isPublic = checked;
             this.dirty = true;
           })
-      }.width('100%').padding({ top: 12, bottom: 14 })
+      }.width('100%').padding({ top: 12, bottom: 14 }).alignItems(VerticalAlign.Center)
     }
     .alignItems(HorizontalAlign.Start)
     .padding({ left: 14, right: 14 })
     .width('100%')
-    .borderRadius(16)
+    .borderRadius(ARadius.lg)
     .backgroundColor($r('app.color.panel'))
+    .border({ width: 0.8, color: $r('app.color.line') })
+    .shadow({ radius: 6, color: $r('app.color.shadow'), offsetY: 1.5 })
     .enabled(!this.creatingCategory)
   }
 }

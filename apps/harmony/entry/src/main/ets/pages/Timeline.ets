@@ -1,24 +1,37 @@
 import { api, Unreachable } from '../core/Api'
 import { offline, PendingNote } from '../core/Offline'
 import { stamp, appendPage, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
+import { MemoDataSource } from '../core/MemoDataSource'
 import { Memo, MemoFilter, MemoPage, Category, Attachment, Tag } from '../core/Models'
 import { errorText } from '../core/Protocol'
 import { MemoCard } from '../components/MemoCard'
 import { Highlights } from '../discover/Highlights'
+import { TimelineSkeleton } from '../design/Skeleton'
+import { EmptyState, IconBtn } from '../design/UiKit'
+import { ARadius, ASize, AType } from '../design/Tokens'
+import { AScroll } from '../design/Scrolling'
 
 interface ListTags {
   tags: Tag[]
 }
 
+export class TimelineController {
+  patch: (memo: Memo) => void = () => {}
+  remove: (memoId: string) => void = () => {}
+}
+
 @Component
 export struct Timeline {
   @Prop selected: string = ''
-  @Prop categories: Category[] = []
+  @Prop @Watch('rebuildCategories') categories: Category[] = []
   @Prop filter: MemoFilter = new MemoFilter()
   @Prop @Watch('changed') revision: number = 0
   @Prop rail: boolean = false
+  controller: TimelineController = new TimelineController()
   onRefreshed?: () => void
   onSynced?: () => void
+  onMenu: () => void = () => {}
+  onFilter: () => void = () => {}
   @State private local: boolean = false
   @State private outbox: PendingNote[] = []
   @State private expanded: boolean = false
@@ -29,7 +42,9 @@ export struct Timeline {
   onCreate: (mode: string) => void = () => {}
   onAction: (name: string, item: Memo) => void = () => {}
   onMedia: (files: Attachment[], index: number) => void = () => {}
-  @State private items: Memo[] = []
+  private memoSource: MemoDataSource = new MemoDataSource()
+  private items: Memo[] = []
+  @State private itemCount: number = 0
   @State private total: number = 0
   @State private loading: boolean = false
   @State private refreshing: boolean = false
@@ -42,17 +57,52 @@ export struct Timeline {
   private scroll: Scroller = new Scroller()
   private current: string = ''
   private names: string[] = []
+  @State private categoryMap: Record<string, string> = {}
 
-  aboutToAppear(): void { this.closed = false; this.changed() }
+  private rebuildCategories(): void {
+    const map: Record<string, string> = {}
+    for (const item of this.categories) {
+      map[item.categoryId] = item.name
+    }
+    this.categoryMap = map
+  }
+
+  aboutToAppear(): void {
+    this.closed = false
+    this.rebuildCategories()
+    this.controller.patch = (memo: Memo) => this.patchMemo(memo)
+    this.controller.remove = (memoId: string) => this.removeMemo(memoId)
+    this.changed()
+  }
+
   aboutToDisappear(): void {
     this.closed = true
     this.generation++
+    this.controller.patch = () => {}
+    this.controller.remove = () => {}
+  }
+
+  private patchMemo(memo: Memo): void {
+    if (this.memoSource.update(memo)) {
+      this.items = this.memoSource.all()
+      this.itemCount = this.memoSource.totalCount()
+    }
+  }
+
+  private removeMemo(memoId: string): void {
+    if (this.memoSource.remove(memoId)) {
+      this.items = this.memoSource.all()
+      this.itemCount = this.memoSource.totalCount()
+      this.total = Math.max(0, this.total - 1)
+    }
   }
 
   private changed(): void {
     const current = memoListPath(this.filter, 1)
     if (current !== this.current) {
+      this.memoSource.reload([])
       this.items = []
+      this.itemCount = 0
       this.total = 0
       this.current = current
       if (this.page > 0) this.scroll.scrollEdge(Edge.Top)
@@ -140,9 +190,24 @@ export struct Timeline {
       if (generation !== this.generation) return
       this.local = false
       offline.remember(result.items)
-      this.items = appendPage(reset ? [] : this.items, result)
+      if (reset) {
+        const nextItems = appendPage([], result)
+        this.memoSource.reload(nextItems)
+      } else {
+        const seen = new Set<string>(this.memoSource.all().map((memo: Memo) => memo.memoId))
+        const added: Memo[] = []
+        result.items.forEach((memo: Memo) => {
+          if (!seen.has(memo.memoId)) {
+            seen.add(memo.memoId)
+            added.push(memo)
+          }
+        })
+        this.memoSource.append(added)
+      }
+      this.items = this.memoSource.all()
+      this.itemCount = this.memoSource.totalCount()
       this.page = next
-      this.total = result.pagination?.total ?? result.total ?? this.items.length
+      this.total = result.pagination?.total ?? result.total ?? this.itemCount
       this.more = canLoad(result, next)
       if (reset && this.refreshing) {
         this.highlightId++
@@ -154,8 +219,11 @@ export struct Timeline {
       if (err instanceof Unreachable) {
         this.local = true
         if (reset) {
-          this.items = offline.list(this.filter)
-          this.total = this.items.length
+          const cached = offline.list(this.filter)
+          this.memoSource.reload(cached)
+          this.items = this.memoSource.all()
+          this.itemCount = this.memoSource.totalCount()
+          this.total = this.itemCount
         }
         this.more = false
       } else {
@@ -173,196 +241,458 @@ export struct Timeline {
     return this.categories.find((item: Category) => item.categoryId === id)?.name || ''
   }
 
-  @Builder
-  navigation() {
-    Menu() {
-      MenuItem({ content: '复习卡片', startIcon: $r('app.media.ic_review') }).onClick(() => this.onRoute('reviews'))
-      MenuItem({ content: '记录与回顾', startIcon: $r('app.media.ic_chart') }).onClick(() => this.onRoute('insights'))
-      MenuItem({ content: '账户与设置', startIcon: $r('app.media.ic_person') }).onClick(() => this.onRoute('settings'))
+  private filterPills(): string[] {
+    const chips: string[] = []
+    if (this.filter.categoryId) chips.push(this.filter.categoryName || '无分类')
+    for (const tag of this.filter.tagNames) chips.push('#' + tag)
+    if (this.filter.startDate || this.filter.endDate) {
+      chips.push((this.filter.startDate || '最早') + ' ~ ' + (this.filter.endDate || '今天'))
     }
+    if (this.filter.sortBy === 'updatedAt') chips.push('按编辑时间')
+    if (this.filter.sortOrder === 'asc') chips.push('从旧到新')
+    return chips
   }
 
   @Builder
   private pendingCard(note: PendingNote) {
     Column({ space: 8 }) {
-      Text((note.original ? '修改笔记' : '新笔记') + ' · ' + stamp(note.created))
-        .fontSize(12).fontColor($r('app.color.muted'))
-      Text(note.values.content).fontSize(16).lineHeight(24).fontColor($r('app.color.ink'))
+      Row({ space: 6 }) {
+        Text(note.original ? '待同步修改' : '待同步新笔记')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(note.state === 'waiting' ? $r('app.color.amber_fg') : $r('app.color.danger'))
+          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+          .backgroundColor(note.state === 'waiting' ? $r('app.color.amber_bg') : $r('app.color.danger_bg'))
+          .borderRadius(ARadius.pill)
+        Blank()
+        Text(stamp(note.created)).fontSize(11.5).fontColor($r('app.color.muted'))
+      }.width('100%')
+
+      Text(note.values.content)
+        .fontSize(AType.body)
+        .lineHeight(23)
+        .fontColor($r('app.color.ink'))
+        .maxLines(4)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
         .copyOption(CopyOptions.LocalDevice)
+
       if (note.values.files.length) {
-        Text(note.values.files.length + ' 个附件').fontSize(13).fontColor($r('app.color.muted'))
+        Text('含 ' + note.values.files.length + ' 个附件').fontSize(12).fontColor($r('app.color.muted'))
       }
-      Text(note.hint).fontSize(14)
+
+      Text(note.hint)
+        .fontSize(12.5)
         .fontColor(note.state === 'waiting' ? $r('app.color.link') : $r('app.color.danger'))
+
       Flex({ wrap: FlexWrap.Wrap }) {
-        Button(note.state === 'conflict' ? '另存私密笔记' : note.state === 'waiting' ? '同步' : '核对后重试')
-          .fontSize(14).backgroundColor($r('app.color.accent')).fontColor(Color.White)
+        Button(note.state === 'conflict' ? '另存私密笔记' : note.state === 'waiting' ? '立即同步' : '核对后重试')
+          .fontSize(13)
+          .height(32)
+          .padding({ left: 14, right: 14 })
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .margin({ right: 8, top: 4 })
           .onClick(() => this.resolve(note, false))
         if (note.original) {
-          Button('查看原笔记').fontSize(14).fontColor($r('app.color.link')).backgroundColor(Color.Transparent)
+          Button('查看原笔记')
+            .fontSize(13)
+            .height(32)
+            .padding({ left: 12, right: 12 })
+            .fontColor($r('app.color.link'))
+            .backgroundColor($r('app.color.tint'))
+            .margin({ right: 8, top: 4 })
             .onClick(() => this.onOpen(note.original!.memoId))
         }
-        Button('移除').fontSize(14).fontColor($r('app.color.danger')).backgroundColor(Color.Transparent)
+        Button('移除')
+          .fontSize(13)
+          .height(32)
+          .padding({ left: 10, right: 10 })
+          .fontColor($r('app.color.danger'))
+          .backgroundColor(Color.Transparent)
+          .margin({ top: 4 })
           .onClick(() => this.resolve(note, true))
       }.enabled(!this.syncing)
-    }.width('100%').alignItems(HorizontalAlign.Start).borderRadius(14).padding(14)
-      .backgroundColor($r('app.color.panel'))
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .borderRadius(ARadius.lg)
+    .padding(14)
+    .backgroundColor($r('app.color.panel'))
+    .border({ width: 1, color: note.state === 'waiting' ? $r('app.color.amber_fg') : $r('app.color.danger') })
   }
 
   @Builder
   private localStatus() {
     if (offline.warning()) {
-      Text(offline.warning()).fontSize(13).fontColor($r('app.color.danger')).padding(8)
+      Row({ space: 8 }) {
+        Text(offline.warning())
+          .fontSize(12.5)
+          .fontColor($r('app.color.danger'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+      .margin({ left: 12, right: 12, bottom: 6 })
+      .backgroundColor($r('app.color.danger_bg'))
+      .borderRadius(ARadius.md)
     }
     if (this.local || this.outbox.length) {
-      Row({ space: 6 }) {
+      Row({ space: 8 }) {
+        Row()
+          .width(7)
+          .height(7)
+          .borderRadius(4)
+          .backgroundColor(this.local ? $r('app.color.amber_fg') : $r('app.color.accent'))
         if (this.local) {
-          Text('离线 · 仅显示缓存').fontSize(13).fontColor($r('app.color.muted'))
+          Text('离线模式 · 显示本机缓存')
+            .fontSize(12.5)
+            .fontColor($r('app.color.amber_fg'))
+            .fontWeight(FontWeight.Medium)
         }
         if (this.outbox.length) {
-          Text((this.expanded ? '收起' : '待同步') + ' ' + this.outbox.length)
-            .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.link')).padding(6)
-            .onClick(() => { this.expanded = !this.expanded; this.scroll.scrollEdge(Edge.Top) })
+          Text((this.expanded ? '收起待同步' : '待同步 ' + this.outbox.length + ' 条'))
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.link'))
+            .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+            .backgroundColor($r('app.color.tint'))
+            .borderRadius(ARadius.xs)
+            .onClick(() => {
+              this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+                this.expanded = !this.expanded
+              })
+              this.scroll.scrollEdge(Edge.Top)
+            })
         }
         Blank()
         if (this.syncing || this.loading) {
-          LoadingProgress().width(20).height(20).color($r('app.color.accent'))
+          LoadingProgress().width(18).height(18).color($r('app.color.accent'))
         } else {
-          Button(this.local ? '重新连接' : '同步').fontSize(13).height(32)
-            .fontColor($r('app.color.link')).backgroundColor($r('app.color.panel'))
+          Button(this.local ? '重连' : '同步', { type: ButtonType.Capsule })
+            .fontSize(12)
+            .height(28)
+            .padding({ left: 12, right: 12 })
+            .fontColor($r('app.color.ink'))
+            .backgroundColor($r('app.color.panel'))
+            .border({ width: 0.8, color: $r('app.color.line') })
             .onClick(() => {
               this.expanded = this.outbox.length > 0
               this.load(true)
             })
         }
-      }.width('100%').padding({ left: 16, right: 12, bottom: 6 })
+      }
+      .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .margin({ left: 12, right: 12, bottom: 6 })
+      .backgroundColor(this.local ? $r('app.color.amber_bg') : $r('app.color.panel'))
+      .borderRadius(ARadius.md)
+      .border({ width: 0.8, color: $r('app.color.line') })
     }
   }
 
   @Builder
   header() {
-    Row() {
+    Row({ space: 6 }) {
       if (!this.rail) {
-        Image($r('app.media.logo')).width(35).height(35).borderRadius(11).margin({ right: 8 })
-          .accessibilityText('复习、回顾与设置').bindMenu(this.navigation)
+        IconBtn({
+          glyph: $r('sys.symbol.line_3_horizontal'),
+          label: '打开侧边栏',
+          tint: $r('app.color.ink'),
+          iconSize: 22,
+          tap: () => this.onMenu()
+        })
       }
-      Text('笔记').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        .onClick(() => this.scroll.scrollEdge(Edge.Top))
-      if (this.total > 0) {
-        Text(this.total.toString()).fontColor($r('app.color.muted')).fontSize(12).margin({ left: 6 })
+
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(16)
+          .fontColor([$r('app.color.muted')])
+        Text('搜索笔记…')
+          .fontSize(14)
+          .fontColor($r('app.color.muted'))
+          .layoutWeight(1)
+          .maxLines(1)
+        if (this.total > 0) {
+          Text(this.total.toString())
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.muted'))
+            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            .backgroundColor($r('app.color.surface_muted'))
+            .borderRadius(ARadius.pill)
+        }
       }
-      Blank()
-      Image($r('app.media.ic_search')).width(42).height(44).padding(10).accessibilityText('搜索')
-        .onClick(() => this.onRoute('search'))
-      Image($r('app.media.ic_filter')).width(42).height(44).padding(10).accessibilityText('筛选与排序')
-        .onClick(() => this.onRoute('filter'))
-      if (!this.rail) {
-        Image($r('app.media.ic_more')).width(38).height(44).padding(9).accessibilityText('更多功能')
-          .bindMenu(this.navigation)
-      }
-    }.width('100%').height(60).padding({ left: 16, right: 7 })
+      .layoutWeight(1)
+      .height(38)
+      .padding({ left: 13, right: 10 })
+      .backgroundColor($r('app.color.panel'))
+      .borderRadius(ARadius.pill)
+      .border({ width: 0.8, color: $r('app.color.line') })
+      .alignItems(VerticalAlign.Center)
+      .stateStyles({
+        pressed: {
+          .backgroundColor($r('app.color.surface_muted'))
+        }
+      })
+      .accessibilityText('语义搜索')
+      .onClick(() => this.onRoute('search'))
+
+      IconBtn({
+        glyph: $r('sys.symbol.slider_horizontal_2'),
+        label: '筛选与排序',
+        tint: filterLabel(this.filter) ? $r('app.color.accent') : $r('app.color.ink'),
+        iconSize: 21,
+        badge: !!filterLabel(this.filter),
+        tap: () => this.onFilter()
+      })
+    }
+    .width('100%')
+    .height(ASize.header)
+    .padding({ left: this.rail ? 12 : 8, right: 8 })
+    .alignItems(VerticalAlign.Center)
+
     if (filterLabel(this.filter)) {
-      Row() {
-        Text(filterLabel(this.filter)).fontSize(13).fontColor($r('app.color.link')).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).onClick(() => this.onRoute('filter'))
-        Text('清除').fontSize(13).fontColor($r('app.color.muted')).padding(9).onClick(() => this.onRoute('reset'))
-      }.width('100%').padding({ left: 18, right: 8, bottom: 6 })
+      Row({ space: 8 }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.filterPills(), (label: string, idx: number) => {
+              Text(label)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.link'))
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .backgroundColor($r('app.color.tint'))
+                .borderRadius(ARadius.pill)
+                .onClick(() => this.onFilter())
+            }, (label: string, idx: number) => idx + ':' + label)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(AScroll.edge, AScroll.nested)
+        .layoutWeight(1)
+
+        Text('重置')
+          .fontSize(12.5)
+          .fontColor($r('app.color.muted'))
+          .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+          .borderRadius(ARadius.xs)
+          .stateStyles({
+            pressed: {
+              .backgroundColor($r('app.color.pressed'))
+            }
+          })
+          .onClick(() => this.onRoute('reset'))
+      }
+      .width('100%')
+      .padding({ left: 14, right: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
     }
   }
 
   @Builder
-  tool(icon: Resource, name: string, mode: string) {
-    Image(icon).width(44).height(46).padding(11).accessibilityText(name).focusable(true)
-      .onClick(() => this.onCreate(mode))
+  tool(glyph: Resource, name: string, mode: string) {
+    IconBtn({
+      glyph: glyph,
+      label: name,
+      tint: $r('app.color.ink_secondary'),
+      iconSize: 20,
+      btnSize: 42,
+      tap: () => this.onCreate(mode)
+    })
   }
 
   @Builder
   composer() {
-    Row() {
-      this.tool($r('app.media.ic_picture'), '插入图片或视频', 'image')
-      this.tool($r('app.media.ic_scan'), '识别图片文字', 'ocr')
-      this.tool($r('app.media.ic_mic'), '语音笔记', 'voice')
+    Row({ space: 2 }) {
+      this.tool($r('sys.symbol.picture'), '插入图片或视频', 'image')
+      this.tool($r('sys.symbol.character_viewfinder'), '识别图片文字', 'ocr')
+      this.tool($r('sys.symbol.mic'), '语音笔记', 'voice')
       Blank()
       Button({ type: ButtonType.Capsule }) {
-        Row({ space: 5 }) {
-          Image($r('app.media.ic_pen')).width(18).height(18)
-          Text('写笔记').fontSize(15).fontWeight(FontWeight.Medium).fontColor(Color.White)
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(16).fontColor([Color.White])
+          Text('写笔记').fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(Color.White)
         }
-      }.height(44).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.accent'))
-        .onClick(() => this.onCreate('text'))
-    }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(28)
-      .padding({ left: 7, right: 6, top: 4, bottom: 4 }).border({ width: 1, color: $r('app.color.line') })
+      }
+      .height(40)
+      .padding({ left: 16, right: 18 })
+      .backgroundColor($r('app.color.accent'))
+      .stateStyles({
+        pressed: {
+          .scale({ x: 0.96, y: 0.96 })
+        },
+        normal: {
+          .scale({ x: 1, y: 1 })
+        }
+      })
+      .animation({ duration: 120, curve: Curve.EaseOut })
+      .onClick(() => this.onCreate('text'))
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 460 })
+    .backgroundColor($r('app.color.panel'))
+    .borderRadius(28)
+    .padding({ left: 8, right: 6, top: 5, bottom: 5 })
+    .border({ width: 0.8, color: $r('app.color.line') })
+    .shadow({ radius: 18, color: $r('app.color.shadow'), offsetY: 5 })
+  }
+
+  private cardReuseId(item: Memo): string {
+    return (item.attachments?.length ? 'm' : 't') + (item.relations?.length ? 'r' : '')
+  }
+
+  private hasListHeader(): boolean {
+    return (this.expanded && this.outbox.length > 0) || (!this.local && !filterLabel(this.filter))
+  }
+
+  @Builder
+  private listHeader() {
+    Column({ space: 10 }) {
+      if (this.expanded) {
+        ForEach(this.outbox, (note: PendingNote) => {
+          this.pendingCard(note)
+        }, (note: PendingNote) => note.key + note.state + note.hint)
+      }
+      if (!this.local && !filterLabel(this.filter)) {
+        Column() {
+          ForEach([this.highlightId], (id: number) => {
+            Highlights({ onOpen: this.onOpen })
+          }, (id: number) => id.toString())
+        }.width('100%')
+      }
+    }
+    .width('100%')
+    .margin({ bottom: this.hasListHeader() && this.itemCount > 0 ? 10 : 0 })
   }
 
   @Builder
   footer() {
     Column({ space: 10 }) {
-      if (this.loading) {
-        LoadingProgress().color($r('app.color.accent')).width(30).height(30)
+      if (this.loading && !this.itemCount) {
+        TimelineSkeleton({ count: 4 })
+      } else if (this.loading) {
+        Row({ space: 8 }) {
+          LoadingProgress().color($r('app.color.accent')).width(20).height(20)
+          Text('加载更多…').fontSize(13).fontColor($r('app.color.muted'))
+        }.padding({ top: 8, bottom: 8 })
       } else if (this.error) {
-        Text(this.error).fontColor($r('app.color.danger')).fontSize(14)
-        Button('重试').backgroundColor($r('app.color.tint')).fontColor($r('app.color.link'))
-          .onClick(() => this.load(!this.items.length || this.page === 0))
-      } else if (this.local && !this.items.length) {
-        Text('本机尚无匹配的缓存笔记，可离线记录新笔记').fontSize(14).fontColor($r('app.color.muted'))
-      } else if (!this.items.length) {
-        Text(filterLabel(this.filter) ? '没有符合条件的笔记' : '写下第一条笔记')
-          .fontSize(17).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
-        Text(filterLabel(this.filter) ? '试试更换筛选条件' : '随手记下一个想法，或录一段声音。')
-          .fontSize(13).fontColor($r('app.color.muted'))
+        EmptyState({
+          glyph: $r('sys.symbol.doc_text'),
+          title: '未能加载笔记',
+          subtitle: this.error,
+          actionLabel: '重新加载',
+          danger: true,
+          onAction: () => this.load(!this.itemCount || this.page === 0)
+        })
+      } else if (this.local && !this.itemCount) {
+        EmptyState({
+          glyph: $r('sys.symbol.doc_text'),
+          title: '暂无离线缓存',
+          subtitle: '本机尚无匹配的缓存笔记，仍可离线记录新想法。',
+          actionLabel: '离线写笔记',
+          onAction: () => this.onCreate('text')
+        })
+      } else if (!this.itemCount) {
+        EmptyState({
+          glyph: filterLabel(this.filter) ? $r('sys.symbol.slider_horizontal_2') : $r('sys.symbol.square_and_pencil'),
+          title: filterLabel(this.filter) ? '没有符合条件的笔记' : '写下第一条笔记',
+          subtitle: filterLabel(this.filter) ? '试试调整或清除当前筛选条件。' : '随手记下一个灵感，或录一段声音。',
+          actionLabel: filterLabel(this.filter) ? '清除筛选' : '开始记录',
+          onAction: () => filterLabel(this.filter) ? this.onRoute('reset') : this.onCreate('text')
+        })
       } else if (this.more) {
-        Button('加载更多').fontColor($r('app.color.link')).backgroundColor(Color.Transparent)
+        Button('加载更多', { type: ButtonType.Capsule })
+          .fontSize(13)
+          .height(34)
+          .padding({ left: 16, right: 16 })
+          .fontColor($r('app.color.link'))
+          .backgroundColor($r('app.color.tint'))
           .onClick(() => this.load(false))
       } else {
-        Text('共 ' + this.total + ' 条笔记').fontSize(12).fontColor($r('app.color.muted'))
+        Row({ space: 8 }) {
+          Row().width(20).height(0.8).backgroundColor($r('app.color.line'))
+          Text('共 ' + this.total + ' 条笔记').fontSize(12).fontColor($r('app.color.muted'))
+          Row().width(20).height(0.8).backgroundColor($r('app.color.line'))
+        }.padding({ top: 10, bottom: 10 }).alignItems(VerticalAlign.Center)
       }
-    }.width('100%').padding({ top: this.items.length ? 10 : 48, bottom: 16 })
+    }.width('100%').padding({ top: this.itemCount ? 8 : 6, bottom: 10 })
   }
 
   build() {
     Column() {
       this.header()
       this.localStatus()
-      Stack({ alignContent: Alignment.BottomEnd }) {
+      Stack({ alignContent: Alignment.Bottom }) {
         Refresh({ refreshing: $$this.refreshing }) {
           List({ space: 10, scroller: this.scroll }) {
-            if (this.expanded) {
-              ForEach(this.outbox, (note: PendingNote) => {
-                ListItem() { this.pendingCard(note) }
-              }, (note: PendingNote) => note.key + note.state + note.hint)
+            ListItemGroup({ header: this.listHeader(), footer: this.footer(), space: 10 }) {
+              LazyForEach(this.memoSource, (item: Memo) => {
+                ListItem() {
+                  MemoCard({
+                    memo: item,
+                    category: this.categoryMap[item.categoryId || ''] || '',
+                    selected: this.selected === item.memoId,
+                    onOpen: this.onOpen,
+                    onMedia: this.onMedia,
+                    onAction: this.onAction
+                  }).reuseId(this.cardReuseId(item))
+                }
+              }, (item: Memo) => item.memoId + '-' + item.updatedAt + '-' + (item.categoryId || '') + '-' + (item.isPublic ? '1' : '0'))
             }
-            if (!this.local && !filterLabel(this.filter)) {
-              ListItem() {
-                Column() {
-                  ForEach([this.highlightId], (id: number) => {
-                    Highlights({ onOpen: this.onOpen })
-                  }, (id: number) => id.toString())
-                }.width('100%')
-              }
-            }
-            ForEach(this.items, (item: Memo) => {
-              ListItem() {
-                MemoCard({ memo: item, category: this.category(item.categoryId || ''),
-                  selected: this.selected === item.memoId, onOpen: this.onOpen, onMedia: this.onMedia, onAction: this.onAction })
-              }
-            }, (item: Memo) => item.memoId + '-' + item.updatedAt)
-            ListItem() { this.footer() }
-          }.width('100%').height('100%').scrollBar(BarState.Off)
+          }
+          .width('100%')
+          .height('100%')
+          .cachedCount(4)
+          .scrollBar(BarState.Off)
+          .edgeEffect(AScroll.edge, AScroll.page)
+          .contentStartOffset(2)
+          .contentEndOffset(86)
           .onDidScroll(() => {
             const y = this.scroll.currentOffset().yOffset
-            if (this.top !== (y > 430)) this.top = y > 430
+            if (this.top !== (y > 420)) {
+              this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+                this.top = y > 420
+              })
+            }
           })
           .onReachEnd(() => {
-            if (this.items.length && !this.error) this.load(false)
+            if (this.itemCount && !this.error) this.load(false)
           })
-        }.width('100%').height('100%').onRefreshing(() => this.load(true))
-        if (this.top) {
-          Button('↑', { type: ButtonType.Circle }).width(42).height(42).fontSize(21)
-            .margin({ bottom: 12, right: 6 }).accessibilityText('回到顶部')
-            .backgroundColor($r('app.color.accent')).onClick(() => this.scroll.scrollEdge(Edge.Top))
         }
-      }.width('100%').layoutWeight(1).padding({ left: 12, right: 12 })
-      Column() { this.composer() }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 10 })
+        .width('100%')
+        .height('100%')
+        .padding({ left: 12, right: 12 })
+        .onRefreshing(() => this.load(true))
+
+        if (this.top) {
+          Row() {
+            Blank()
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(18).fontColor([$r('app.color.ink')])
+            }
+            .width(40)
+            .height(40)
+            .padding(0)
+            .backgroundColor($r('app.color.panel'))
+            .border({ width: 0.8, color: $r('app.color.line') })
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetY: 3 })
+            .accessibilityText('回到顶部')
+            .onClick(() => this.scroll.scrollEdge(Edge.Top))
+          }
+          .width('100%')
+          .padding({ right: 16, bottom: 78 })
+          .hitTestBehavior(HitTestMode.Transparent)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 160 }))
+        }
+
+        Column() {
+          this.composer()
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 12 })
+        .alignItems(HorizontalAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+      }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.paper'))
   }
 }

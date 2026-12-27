@@ -10,6 +10,32 @@ export class Unreachable extends Error {
   constructor() { super('无法连接 Aimo，请检查网络后重试') }
 }
 
+export class RequestCanceled extends Error {
+  constructor() { super('已取消') }
+}
+
+export interface DownloadHandle {
+  promise: Promise<number>
+  cancel: () => void
+}
+
+const NETWORK_RCP_CODES: number[] = [
+  1007900005, 1007900006, 1007900007, 1007900028, 1007900052,
+  1007900055, 1007900056, 1007900065, 1007900092, 1007900986
+]
+
+const TLS_RCP_CODES: number[] = [
+  1007900035, 1007900058, 1007900059, 1007900060, 1007900077, 1007900090
+]
+
+export function classifyRcpError(err: Object): Error {
+  const code = err ? (err as BusinessError).code : undefined
+  if (code === 1007900992) return new RequestCanceled()
+  if (typeof code !== 'number' || NETWORK_RCP_CODES.includes(code)) return new Unreachable()
+  if (TLS_RCP_CODES.includes(code)) return new Error('安全连接校验失败，请检查网络或系统时间')
+  return new Error('网络请求失败，请稍后重试')
+}
+
 interface BoundSession {
   token: string
   user: User
@@ -42,6 +68,47 @@ class Client {
   private cache: string = ''
   private signedOut: string = ''
   private expired: () => void = () => {}
+  private session?: rcp.Session = undefined
+  private consecutiveTimeouts: number = 0
+
+  private getSession(): rcp.Session {
+    if (!this.session) {
+      try {
+        this.session = rcp.createSession()
+      } catch (err) {
+        throw classifyRcpError(err as Object)
+      }
+      this.consecutiveTimeouts = 0
+    }
+    return this.session
+  }
+
+  private resetSession(): void {
+    this.closeSession()
+  }
+
+  closeSession(): void {
+    const current = this.session
+    this.session = undefined
+    this.consecutiveTimeouts = 0
+    if (current) {
+      try { current.close() } catch (_) {}
+    }
+  }
+
+  private handleFetchError(err: Object, session: rcp.Session): void {
+    const code = err ? (err as BusinessError).code : undefined
+    if (code === 1007900993) {
+      if (this.session === session) this.resetSession()
+    } else if (code === 1007900028) {
+      if (this.session === session) {
+        this.consecutiveTimeouts++
+        if (this.consecutiveTimeouts >= 2) this.resetSession()
+      }
+    } else if (this.session === session) {
+      this.consecutiveTimeouts = 0
+    }
+  }
 
   init(cache: string, expired: () => void, files: string = ''): void {
     this.cache = cache
@@ -144,6 +211,7 @@ class Client {
     this.generation++
     this.token = ''
     this.profile = undefined
+    this.closeSession()
     try {
       await this.serialize(() => asset.remove(key()))
     } catch (err) {
@@ -166,22 +234,76 @@ class Client {
     request.configuration = {
       transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: form ? 180000 : 60000 } }
     }
-    let session: rcp.Session | undefined = undefined
+    let session = this.getSession()
     let response: rcp.Response
     try {
-      session = rcp.createSession()
       response = await session.fetch(request)
-    } catch (_) {
-      if (generation !== this.generation) throw new Error('会话已切换')
-      throw new Unreachable()
-    } finally {
-      session?.close()
+      if (this.session === session) this.consecutiveTimeouts = 0
+    } catch (err) {
+      const code = err ? (err as BusinessError).code : undefined
+      if (code === 1007900993 && generation === this.generation) {
+        if (this.session === session) this.resetSession()
+        session = this.getSession()
+        try {
+          response = await session.fetch(request)
+          if (this.session === session) this.consecutiveTimeouts = 0
+        } catch (retryErr) {
+          this.handleFetchError(retryErr as Object, session)
+          if (generation !== this.generation) throw new Error('会话已切换')
+          throw classifyRcpError(retryErr as Object)
+        }
+      } else {
+        this.handleFetchError(err as Object, session)
+        if (generation !== this.generation) throw new Error('会话已切换')
+        throw classifyRcpError(err as Object)
+      }
     }
     // An old account's delayed response must not update or sign out a newer session.
     if (generation !== this.generation) throw new Error('会话已切换')
     return decode<T>(response.statusCode, response.toString() || '', () => {
       if (!auth) this.expired()
     })
+  }
+
+  download(url: string, destPath: string, timeoutMs: number = 180000): DownloadHandle {
+    const req = new rcp.Request(url, 'GET')
+    const dest: rcp.DownloadToFile = { kind: 'file', file: destPath }
+    req.destination = dest
+    req.configuration = {
+      transfer: { autoRedirect: true, timeout: { connectMs: 12000, transferMs: timeoutMs } }
+    }
+    let session = this.getSession()
+    let canceled = false
+    const run = async (): Promise<number> => {
+      try {
+        const response = await session.fetch(req)
+        if (this.session === session) this.consecutiveTimeouts = 0
+        return response.statusCode
+      } catch (err) {
+        const code = err ? (err as BusinessError).code : undefined
+        if (code === 1007900993 && !canceled) {
+          if (this.session === session) this.resetSession()
+          session = this.getSession()
+          try {
+            const response = await session.fetch(req)
+            if (this.session === session) this.consecutiveTimeouts = 0
+            return response.statusCode
+          } catch (retryErr) {
+            this.handleFetchError(retryErr as Object, session)
+            throw classifyRcpError(retryErr as Object)
+          }
+        }
+        this.handleFetchError(err as Object, session)
+        throw classifyRcpError(err as Object)
+      }
+    }
+    return {
+      promise: run(),
+      cancel: () => {
+        canceled = true
+        try { session.cancel(req) } catch (_) {}
+      }
+    }
   }
 
   get<T>(path: string): Promise<T> { return this.send<T>(path, 'GET') }

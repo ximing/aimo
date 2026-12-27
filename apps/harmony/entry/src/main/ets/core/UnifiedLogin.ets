@@ -41,10 +41,19 @@ export function pendingVerifier(): string {
 }
 
 export async function openSignIn(context: common.UIAbilityContext): Promise<void> {
-  const verifier = hex(cryptoFramework.createRandom().generateRandomSync(32).data)
-  const md = cryptoFramework.createMd('SHA256')
-  md.updateSync({ data: util.TextEncoder.create().encodeInto(verifier) })
-  const challenge = hex(md.digestSync().data)
+  if (typeof canIUse === 'function' && !canIUse('SystemCapability.Security.CryptoFramework')) {
+    throw new Error('当前设备不支持安全登录')
+  }
+  let verifier = ''
+  let challenge = ''
+  try {
+    verifier = hex(cryptoFramework.createRandom().generateRandomSync(32).data)
+    const md = cryptoFramework.createMd('SHA256')
+    md.updateSync({ data: util.TextEncoder.create().encodeInto(verifier) })
+    challenge = hex(md.digestSync().data)
+  } catch {
+    throw new Error('无法初始化安全登录请求')
+  }
   const map = query()
   map.set(asset.Tag.SECRET, util.TextEncoder.create().encodeInto(String(Date.now()) + ':' + verifier))
   map.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED)

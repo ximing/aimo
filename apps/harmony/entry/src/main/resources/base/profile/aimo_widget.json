@@ -13,8 +13,8 @@
       "updateEnabled": true,
       "updateDuration": 0,
       "scheduledUpdateTime": "00:01",
-      "defaultDimension": "2*2",
-      "supportDimensions": ["2*2", "2*4"]
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4", "4*4"]
     }
   ]
 }

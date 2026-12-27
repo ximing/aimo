@@ -1,5 +1,7 @@
 import { common } from '@kit.AbilityKit'
 import { api, Unreachable } from '../core/Api'
+import { audioPlayer } from '../core/AudioPlayer'
+import { memCache } from '../core/Cache'
 import { offline } from '../core/Offline'
 import { clearWidgets } from '../widget/WidgetSync'
 import { discardImports } from '../incoming/Inbox'
@@ -8,6 +10,8 @@ import { errorText } from '../core/Protocol'
 import { expirePush, removePush, syncPush } from '../account/Push'
 import { Auth } from './Auth'
 import { Workspace, WorkspaceController } from './Workspace'
+import { EmptyState } from '../design/UiKit'
+import { ARadius } from '../design/Tokens'
 
 @Entry
 @Component
@@ -70,6 +74,7 @@ struct Index {
   }
 
   private enter(user: User, disconnected: boolean = false): void {
+    memCache.setOwner(user.uid)
     offline.open(this.context().filesDir, user.uid)
     this.user = user
     if (disconnected) return
@@ -93,6 +98,8 @@ struct Index {
     this.failure = ''
     this.loading = true
     this.user = undefined
+    memCache.clear()
+    audioPlayer.stop()
     offline.close()
     discardImports()
     AppStorage.setOrCreate('openFromPush', '')
@@ -120,20 +127,57 @@ struct Index {
     }
   }
 
+  @Builder
+  private splash() {
+    Column() {
+      Blank().layoutWeight(2)
+      Column({ space: 14 }) {
+        Image($r('app.media.logo'))
+          .width(72)
+          .height(72)
+          .borderRadius(ARadius.xl)
+          .shadow({ radius: 22, color: $r('app.color.shadow'), offsetY: 6 })
+        Column({ space: 4 }) {
+          Text('Aimo')
+            .fontSize(26)
+            .fontWeight(FontWeight.Bold)
+            .letterSpacing(1.5)
+            .fontColor($r('app.color.ink'))
+          Text('捕捉每一个想法')
+            .fontSize(13.5)
+            .fontColor($r('app.color.muted'))
+        }.alignItems(HorizontalAlign.Center)
+      }.alignItems(HorizontalAlign.Center)
+      Blank().layoutWeight(3)
+      Row({ space: 8 }) {
+        LoadingProgress().width(18).height(18).color($r('app.color.accent'))
+        Text('正在连接…').fontSize(12.5).fontColor($r('app.color.muted'))
+      }.margin({ bottom: 44 })
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+  }
+
   build() {
     Stack() {
       if (this.loading) {
-        LoadingProgress().width(38).height(38).color($r('app.color.accent'))
+        this.splash()
       } else if (this.failure) {
-        Column({ space: 16 }) {
-          Text(this.failure).fontColor($r('app.color.ink')).fontSize(15)
-          Button('重试').backgroundColor($r('app.color.accent'))
-            .onClick(() => this.needsClear ? this.logout(false) : this.restore())
+        Column({ space: 12 }) {
+          EmptyState({
+            glyph: $r('sys.symbol.person'),
+            title: '未能恢复登录状态',
+            subtitle: this.failure,
+            actionLabel: '重试',
+            danger: true,
+            onAction: () => this.needsClear ? this.logout(false) : this.restore()
+          })
           if (!this.needsClear) {
-            Button('退出当前账户').fontColor($r('app.color.link')).backgroundColor(Color.Transparent)
+            Button('退出当前账户', { type: ButtonType.Normal })
+              .fontSize(14)
+              .fontColor($r('app.color.link'))
+              .backgroundColor(Color.Transparent)
               .onClick(() => this.logout(false))
           }
-        }.padding(24)
+        }.width('100%').constraintSize({ maxWidth: 400 }).padding(20)
       } else if (this.user) {
         Workspace({
           user: this.user, controller: this.screen, onLogout: () => this.logout(false),

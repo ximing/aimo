@@ -3,6 +3,7 @@ import { fileIo } from '@kit.CoreFileKit'
 import { image } from '@kit.ImageKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { api } from '../core/Api'
+import { orientPixelMap } from '../core/ImageUtil'
 
 interface AvatarResult {
   avatar: string
@@ -20,20 +21,6 @@ export async function chooseAvatar(): Promise<string> {
   } catch {
     throw new Error('无法打开相册，请稍后重试')
   }
-}
-
-async function orient(source: image.ImageSource, pixels: image.PixelMap): Promise<void> {
-  let value: string
-  try {
-    value = await source.getImageProperty(image.PropertyKey.ORIENTATION)
-  } catch {
-    return // The source has no EXIF orientation.
-  }
-  if (value === 'Bottom-right' || value === '3') await pixels.rotate(180)
-  if (value === 'Left-bottom' || value === '8') await pixels.rotate(270)
-  if (['Left-top', 'Right-top', 'Right-bottom', '5', '6', '7'].includes(value)) await pixels.rotate(90)
-  if (['Top-right', 'Left-top', '2', '5'].includes(value)) await pixels.flip(true, false)
-  if (['Bottom-left', 'Right-bottom', '4', '7'].includes(value)) await pixels.flip(false, true)
 }
 
 // Match the circular ImageFit.Cover preview. Re-encode only the pixels to avoid
@@ -62,7 +49,7 @@ async function squareJpeg(uri: string, path: string): Promise<void> {
       x: Math.floor((size.width - side) / 2), y: Math.floor((size.height - side) / 2),
       size: { width: side, height: side }
     })
-    await orient(source, pixels)
+    await orientPixelMap(source, pixels)
     packer = image.createImagePacker()
     output = await fileIo.open(path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC)
     await packer.packToFile(pixels, output.fd, { format: 'image/jpeg', quality: 90 })

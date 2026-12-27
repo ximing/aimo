@@ -1,7 +1,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import { api, Unreachable } from './Api'
-import type { Memo, MemoFilter, User, Attachment, Tag } from './Models'
+import type { Memo, MemoFilter, User, Attachment, MediaProperties, Tag } from './Models'
 import { validMemoId, MissingResource } from './Protocol'
 import { midnight } from '../discover/Discovery'
 import { DraftFile, checkDraft, memoWrite } from '../editor/EditorData'
@@ -32,7 +32,7 @@ const UNCERTAIN = '请求可能已送达，请先核对云端。不会自动重�
 
 // Replace the journal atomically. Never remove the previous version when a write fails.
 function commit(path: string, body: string): void {
-  const temp = path + '.partial'
+  const temp = path + '.' + util.generateRandomUUID() + '.tmp'
   try {
     const file = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
     try {
@@ -49,6 +49,24 @@ function commit(path: string, body: string): void {
   }
 }
 
+async function writeAtomicAsync(path: string, body: string): Promise<void> {
+  const temp = path + '.' + util.generateRandomUUID() + '.tmp'
+  try {
+    const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
+    try {
+      const bytes = util.TextEncoder.create().encodeInto(body)
+      if (await fs.write(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('写入不完整')
+      await fs.fsync(file.fd)
+    } finally {
+      await fs.close(file)
+    }
+    await fs.rename(temp, path)
+  } catch (_) {
+    try { await fs.unlink(temp) } catch (_) {}
+    throw new Error('无法安全保存到本机，请检查存储空间')
+  }
+}
+
 function matches(note: Memo, filter: MemoFilter): boolean {
   if (filter.categoryId === '__uncategorized__' ? !!note.categoryId :
     !!filter.categoryId && note.categoryId !== filter.categoryId) return false
@@ -57,8 +75,83 @@ function matches(note: Memo, filter: MemoFilter): boolean {
   return filter.tagIds.every((id: string) => note.tags?.some((t: Tag) => t.tagId === id) || false)
 }
 
-function clone(note: PendingNote): PendingNote {
-  return JSON.parse(JSON.stringify(note)) as PendingNote
+function cloneAttachment(a: Attachment): Attachment {
+  const copy: Attachment = {
+    attachmentId: a.attachmentId,
+    filename: a.filename,
+    url: a.url,
+    type: a.type,
+    size: a.size,
+    createdAt: a.createdAt
+  }
+  if (a.coverUrl !== undefined) copy.coverUrl = a.coverUrl
+  if (a.properties !== undefined) {
+    const props: MediaProperties = {}
+    if (a.properties.duration !== undefined) props.duration = a.properties.duration
+    if (a.properties.width !== undefined) props.width = a.properties.width
+    if (a.properties.height !== undefined) props.height = a.properties.height
+    if (a.properties.coverUrl !== undefined) props.coverUrl = a.properties.coverUrl
+    copy.properties = props
+  }
+  return copy
+}
+
+function cloneTag(t: Tag): Tag {
+  const copy: Tag = { tagId: t.tagId, name: t.name }
+  if (t.uid !== undefined) copy.uid = t.uid
+  if (t.createdAt !== undefined) copy.createdAt = t.createdAt
+  if (t.updatedAt !== undefined) copy.updatedAt = t.updatedAt
+  return copy
+}
+
+function cloneMemo(m: Memo, includeRelations: boolean = true): Memo {
+  const copy: Memo = {
+    memoId: m.memoId,
+    uid: m.uid,
+    content: m.content,
+    type: m.type,
+    createdAt: m.createdAt,
+    updatedAt: m.updatedAt
+  }
+  if (m.pending !== undefined) copy.pending = m.pending
+  if (m.categoryId !== undefined) copy.categoryId = m.categoryId
+  if (m.isPublic !== undefined) copy.isPublic = m.isPublic
+  if (m.source !== undefined) copy.source = m.source
+  if (m.relevanceScore !== undefined) copy.relevanceScore = m.relevanceScore
+  if (m.similarity !== undefined) copy.similarity = m.similarity
+  if (m.attachments !== undefined) copy.attachments = m.attachments.map((a: Attachment): Attachment => cloneAttachment(a))
+  if (m.tags !== undefined) copy.tags = m.tags.map((t: Tag): Tag => cloneTag(t))
+  if (includeRelations && m.relations !== undefined) {
+    copy.relations = m.relations.map((r: Memo): Memo => cloneMemo(r, false))
+  }
+  return copy
+}
+
+export function cloneNote(note: PendingNote): PendingNote {
+  const files: DraftFile[] = note.values.files.map((f: DraftFile): DraftFile => {
+    const copy = new DraftFile(f.uri, f.name, f.mime, f.id, Boolean(f.owned))
+    copy.taskId = f.taskId || ''
+    return copy
+  })
+  const values: EditorValues = {
+    content: note.values.content,
+    source: note.values.source,
+    isPublic: note.values.isPublic,
+    categoryId: note.values.categoryId,
+    tags: note.values.tags.slice(),
+    relations: note.values.relations.map((r: Memo): Memo => cloneMemo(r, false)),
+    files: files
+  }
+  const copy: PendingNote = {
+    key: note.key,
+    created: note.created,
+    values: values,
+    bytes: note.bytes,
+    state: note.state,
+    hint: note.hint
+  }
+  if (note.original !== undefined) copy.original = cloneMemo(note.original, true)
+  return copy
 }
 
 function removeFile(path: string): void {
@@ -75,6 +168,13 @@ class OfflineStore {
   private busy: Set<string> = new Set()
   private preparing: Set<string> = new Set()
   private problem: string = ''
+  private writeQueue: Promise<void> = Promise.resolve()
+
+  private commitAsync(path: string, body: string): Promise<void> {
+    const next = this.writeQueue.then(() => writeAtomicAsync(path, body))
+    this.writeQueue = next.catch(() => {})
+    return next
+  }
 
   close(): void {
     this.epoch++
@@ -168,7 +268,13 @@ class OfflineStore {
       next.push(item)
     }
     this.cache = next
-    try { commit(this.dir + '/recent.json', JSON.stringify(next)) } catch (_) {}
+    const path = this.dir + '/recent.json'
+    const body = JSON.stringify(next)
+    if (typeof fs.write === 'function' && typeof fs.fsync === 'function' && typeof fs.rename === 'function') {
+      this.commitAsync(path, body).catch(() => {})
+    } else {
+      try { commit(path, body) } catch (_) {}
+    }
   }
 
   forget(id: string): void {
@@ -206,7 +312,7 @@ class OfflineStore {
   private put(note: PendingNote, state: string, hint: string): void {
     note.state = state
     note.hint = hint
-    const record = clone(note)
+    const record = cloneNote(note)
     const next = this.queue.map((item: PendingNote) => item.key === note.key ? record : item)
     this.persist(next)
   }
@@ -226,15 +332,17 @@ class OfflineStore {
     try {
       const source = await fs.open(file.uri, fs.OpenMode.READ_ONLY)
       try {
-        const size = fs.statSync(source.fd).size
+        const size = typeof fs.stat === 'function' ? (await fs.stat(source.fd)).size : fs.statSync(source.fd).size
         if (size > remaining) throw new Error('待同步附件总量不能超过 256 MB')
         await fs.copyFile(source.fd, target)
-        const copy = fs.openSync(target, fs.OpenMode.READ_WRITE)
+        const copy = await fs.open(target, fs.OpenMode.READ_WRITE)
         try {
-          if (fs.statSync(copy.fd).size !== size) throw new Error('附件复制不完整')
-          fs.fsyncSync(copy.fd)
+          const copiedSize = typeof fs.stat === 'function' ? (await fs.stat(copy.fd)).size : fs.statSync(copy.fd).size
+          if (copiedSize !== size) throw new Error('附件复制不完整')
+          if (typeof fs.fsync === 'function') await fs.fsync(copy.fd)
+          else fs.fsyncSync(copy.fd)
         } finally {
-          fs.closeSync(copy)
+          await fs.close(copy)
         }
         return size
       } finally {
@@ -288,7 +396,7 @@ class OfflineStore {
       if (this.queue.length >= MAX_ITEMS || this.used() + note.bytes > MAX_BYTES) {
         throw new Error('待同步队列已满，请先同步已有笔记')
       }
-      this.persist(this.queue.concat([clone(note)]))
+      this.persist(this.queue.concat([cloneNote(note)]))
     } catch (err) {
       copies.forEach((path: string) => removeFile(path))
       throw err as Error
@@ -324,7 +432,7 @@ class OfflineStore {
   async confirm(key: string, expectedState: string): Promise<boolean> {
     const original = this.queue.find((item: PendingNote) => item.key === key)
     if (!original || original.state !== expectedState || this.busy.has(key)) return false
-    const note = clone(original)
+    const note = cloneNote(original)
     if (note.state === 'conflict') {
       note.original = undefined
       note.values.isPublic = false
@@ -337,7 +445,7 @@ class OfflineStore {
     const queued = this.queue.find((item: PendingNote) => item.key === key)
     if (!queued || queued.state !== 'waiting' || this.busy.has(key)) return undefined
     const epoch = this.epoch
-    const note = clone(queued)
+    const note = cloneNote(queued)
     this.busy.add(key)
     try {
       // A failed read is safe to retry. No upload or mutation has been sent yet.

@@ -122,6 +122,9 @@ async function workspace() {
     class EditorController {}
     class SettingsController {}
     class ViewerController {}
+    class TimelineController { patch = () => {}; remove = () => {} }
+    const audioPlayer = { pause() {} }
+    const memCache = { get() { return undefined }, set() {}, invalidate() {} }
     const validMemoId = id => /^[a-z0-9_-]+$/i.test(id)
     const peekImport = () => undefined
     const offline = {readForEdit: async () => { throw Error('gone') }}

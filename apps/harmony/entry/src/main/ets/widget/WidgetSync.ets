@@ -2,14 +2,22 @@ import { common } from '@kit.AbilityKit'
 import { formBindingData, formProvider } from '@kit.FormKit'
 import { api } from '../core/Api'
 import { dayKey } from '../discover/Discovery'
-import { DailySummary, WidgetSection, cardData, emptySummary, readSummary, saveSummary } from './WidgetData'
+import { DailySummary, WidgetNote, WidgetSection, cardData, cleanSnippet, emptySummary, formatWidgetDate, readSummary, saveSummary } from './WidgetData'
 
 interface NoteReference {
   memoId: string
+  content?: string
+  createdAt?: number
+  year?: number
 }
 
 interface Recommendations {
   items: NoteReference[]
+}
+
+interface InstalledCard {
+  formId: string
+  dimension: number
 }
 
 let generation: number = 0
@@ -17,22 +25,33 @@ let activeOwner: string = ''
 let activeRefresh: Promise<void> | undefined
 let publication: Promise<void> = Promise.resolve()
 
-async function installedCards(): Promise<string[]> {
+async function installedCards(): Promise<InstalledCard[]> {
   try {
     const forms = await formProvider.getPublishedRunningFormInfos()
     return forms.filter(form => form.moduleName === 'entry' && form.formName === 'AimoDaily')
-      .map(form => form.formId)
+      .map((form): InstalledCard => ({ formId: form.formId, dimension: form.dimension || 3 }))
   } catch (_) {
     return []
   }
 }
 
-async function section(path: string, fallback: WidgetSection): Promise<WidgetSection> {
+async function section(path: string, isHistory: boolean, fallback: WidgetSection): Promise<WidgetSection> {
   try {
     const response = await api.get<Recommendations>(path)
-    const ids = response.items.filter(item => item && typeof item.memoId === 'string' &&
-      /^[A-Za-z0-9_-]{1,191}$/.test(item.memoId)).map(item => item.memoId)
-    return { count: ids.length > 999 ? '999+' : String(ids.length), memoId: ids[0] || '' }
+    const valid = response.items.filter(item => item && typeof item.memoId === 'string' &&
+      /^[A-Za-z0-9_-]{1,191}$/.test(item.memoId))
+    const notes: WidgetNote[] = valid.slice(0, 4).map((item: NoteReference): WidgetNote => ({
+      id: item.memoId,
+      kind: isHistory ? 'history' : 'pick',
+      badge: isHistory ? '往年今日' : '每日推荐',
+      date: formatWidgetDate(item.createdAt, isHistory, item.year),
+      text: cleanSnippet(item.content)
+    }))
+    return {
+      count: valid.length > 999 ? '999+' : String(valid.length),
+      memoId: valid[0]?.memoId || '',
+      notes: notes
+    }
   } catch (_) {
     return fallback
   }
@@ -40,13 +59,13 @@ async function section(path: string, fallback: WidgetSection): Promise<WidgetSec
 
 // Serialize only platform writes, never network requests. Logout can clear the
 // launcher immediately even when one of the two insight requests is offline.
-function publish(version: number, ids: string[], summary: DailySummary): Promise<void> {
+function publish(version: number, cards: InstalledCard[], summary: DailySummary): Promise<void> {
   publication = publication.then(async () => {
     if (generation !== version) return
-    const binding = formBindingData.createFormBindingData(cardData(summary))
-    await Promise.all(ids.map(async (id: string) => {
+    await Promise.all(cards.map(async (card: InstalledCard) => {
       try {
-        await formProvider.updateForm(id, binding)
+        const binding = formBindingData.createFormBindingData(cardData(summary, card.dimension))
+        await formProvider.updateForm(card.formId, binding)
       } catch (_) {
         // A card may have been removed after enumeration.
       }
@@ -62,18 +81,18 @@ async function sync(context: common.UIAbilityContext, uid: string, version: numb
     summary = emptySummary()
     saveSummary(context, summary)
   }
-  const ids = await installedCards()
-  if (generation !== version || !ids.length) return
-  if (changed) await publish(version, ids, summary)
+  const cards = await installedCards()
+  if (generation !== version || !cards.length) return
+  if (changed) await publish(version, cards, summary)
   if (generation !== version) return
   const results = await Promise.all([
-    section('/insights/daily-recommendations', summary.picks),
-    section('/insights/on-this-day', summary.history)
+    section('/insights/daily-recommendations', false, summary.picks),
+    section('/insights/on-this-day', true, summary.history)
   ])
   if (generation !== version || summary.day !== dayKey()) return
   const next: DailySummary = { day: summary.day, owner: uid, picks: results[0], history: results[1] }
   saveSummary(context, next)
-  await publish(version, ids, next)
+  await publish(version, cards, next)
 }
 
 export function refreshWidgets(context: common.UIAbilityContext, uid: string): Promise<void> {

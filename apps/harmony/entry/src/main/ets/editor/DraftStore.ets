@@ -36,6 +36,14 @@ export interface Recovery {
   conflict: boolean;
 }
 
+interface PendingAsyncWrite {
+  seq: number;
+  serialized: string;
+  files: DraftFile[];
+  resolves: Array<() => void>;
+  rejects: Array<(err: Error) => void>;
+}
+
 function folder(filesDir: string, uid: string): string {
   if (!filesDir || !uid) throw new Error('未登录，无法保存草稿');
   return filesDir + '/aimo-drafts-' + encodeURIComponent(uid);
@@ -96,6 +104,11 @@ export class DraftStore {
   private path: string;
   private baseTime: number;
   private previous: DraftFile[] = [];
+  private writeSeq: number = 0;
+  private pendingWrite?: PendingAsyncWrite = undefined;
+  private draining: boolean = false;
+  private activeFiles: DraftFile[] = [];
+  private coalescedFiles: DraftFile[] = [];
 
   constructor(filesDir: string, uid: string, original?: Memo, recoverId: string = '') {
     this.filesDir = filesDir;
@@ -153,7 +166,7 @@ export class DraftStore {
     return { values: values, missing: missing, conflict: conflict };
   }
 
-  write(values: EditorValues): void {
+  private buildSnapshot(values: EditorValues): Snapshot {
     const files: StoredFile[] = values.files.map((file: DraftFile): StoredFile => {
       return { uri: file.owned ? file.uri : '', id: file.id, name: file.name, mime: file.mime,
         taskId: file.taskId, owned: file.owned };
@@ -163,11 +176,29 @@ export class DraftStore {
       return { memoId: memo.memoId, content: memo.content.slice(0, 180), uid: memo.uid, type: memo.type,
         createdAt: memo.createdAt, updatedAt: memo.updatedAt };
     });
-    const entry: Snapshot = {
+    return {
       draftId: this.draftId, uid: this.uid, memoId: this.memoId, baseTime: this.baseTime, updatedAt: Date.now(),
       content: values.content, source: values.source, isPublic: values.isPublic,
-      categoryId: values.categoryId, tags: values.tags, relations: relations, files: files
+      categoryId: values.categoryId, tags: values.tags.slice(), relations: relations, files: files
     };
+  }
+
+  private collectPriorFiles(): DraftFile[] {
+    const prior = this.previous.concat(this.coalescedFiles).concat(this.activeFiles);
+    this.coalescedFiles = [];
+    this.activeFiles = [];
+    if (this.pendingWrite) {
+      const superseded = this.pendingWrite;
+      this.pendingWrite = undefined;
+      for (const file of superseded.files) prior.push(file);
+      superseded.resolves.forEach((fn: () => void) => fn());
+    }
+    return prior;
+  }
+
+  write(values: EditorValues): void {
+    this.writeSeq++;
+    const entry = this.buildSnapshot(values);
     const temp = this.dir + '/' + util.generateRandomUUID() + '.tmp';
     try {
       if (!fs.accessSync(this.dir)) fs.mkdirSync(this.dir, true);
@@ -186,19 +217,111 @@ export class DraftStore {
       remove(temp);
       throw new Error('草稿写入失败，请检查本机存储空间');
     }
-    for (const old of this.previous) {
+    const prior = this.collectPriorFiles();
+    for (const old of prior) {
       if (!values.files.some((file: DraftFile) => file.uri === old.uri)) disposeImport(old);
     }
     this.previous = values.files.slice();
   }
 
+  writeAsync(values: EditorValues): Promise<void> {
+    const seq = ++this.writeSeq;
+    const serialized = JSON.stringify(this.buildSnapshot(values));
+    const files = values.files.slice();
+    return new Promise<void>((resolve: () => void, reject: (err: Error) => void) => {
+      if (this.pendingWrite) {
+        for (const old of this.pendingWrite.files) {
+          if (!this.coalescedFiles.some((f: DraftFile) => f.uri === old.uri)) this.coalescedFiles.push(old);
+        }
+        this.pendingWrite.seq = seq;
+        this.pendingWrite.serialized = serialized;
+        this.pendingWrite.files = files;
+        this.pendingWrite.resolves.push(resolve);
+        this.pendingWrite.rejects.push(reject);
+      } else {
+        this.pendingWrite = { seq: seq, serialized: serialized, files: files, resolves: [resolve], rejects: [reject] };
+      }
+      if (!this.draining) {
+        this.draining = true;
+        this.drainAsync();
+      }
+    });
+  }
+
+  private async drainAsync(): Promise<void> {
+    try {
+      while (this.pendingWrite) {
+        const job = this.pendingWrite;
+        this.pendingWrite = undefined;
+        if (job.seq !== this.writeSeq) {
+          if (this.pendingWrite) {
+            for (const f of job.files) this.coalescedFiles.push(f);
+          }
+          job.resolves.forEach((fn: () => void) => fn());
+          continue;
+        }
+        this.activeFiles = job.files;
+        const temp = this.dir + '/' + util.generateRandomUUID() + '.tmp';
+        let wrote = false;
+        try {
+          if (!fs.accessSync(this.dir)) fs.mkdirSync(this.dir, true);
+          const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+          try {
+            if (job.seq === this.writeSeq) {
+              const bytes = new util.TextEncoder().encodeInto(job.serialized);
+              const count = await fs.write(file.fd, bytes.buffer);
+              if (count !== bytes.byteLength) throw new Error('未能完整保存草稿');
+            }
+          } finally {
+            await fs.close(file);
+          }
+          if (job.seq !== this.writeSeq) {
+            this.activeFiles = [];
+            if (this.pendingWrite) {
+              for (const f of job.files) this.coalescedFiles.push(f);
+            }
+            try { await fs.unlink(temp); } catch { remove(temp); }
+            job.resolves.forEach((fn: () => void) => fn());
+            continue;
+          }
+          await fs.rename(temp, this.path);
+          wrote = true;
+        } catch (error) {
+          this.activeFiles = [];
+          try { await fs.unlink(temp); } catch { remove(temp); }
+          const failure = new Error('草稿写入失败，请检查本机存储空间');
+          job.rejects.forEach((fn: (err: Error) => void) => fn(failure));
+          continue;
+        }
+        this.activeFiles = [];
+        if (wrote && job.seq === this.writeSeq) {
+          const prior = this.previous.concat(this.coalescedFiles);
+          this.coalescedFiles = [];
+          for (const old of prior) {
+            if (!job.files.some((file: DraftFile) => file.uri === old.uri)) disposeImport(old);
+          }
+          this.previous = job.files.slice();
+        }
+        job.resolves.forEach((fn: () => void) => fn());
+      }
+    } finally {
+      this.draining = false;
+      if (this.pendingWrite) {
+        this.draining = true;
+        this.drainAsync();
+      }
+    }
+  }
+
   clear(files: DraftFile[]): void {
+    this.writeSeq++;
+    const prior = this.collectPriorFiles();
     try {
       if (fs.accessSync(this.path)) fs.unlinkSync(this.path);
     } catch {
       throw new Error('无法移除旧草稿');
     }
-    for (const file of this.previous.concat(files)) disposeImport(file);
+    for (const file of prior.concat(files)) disposeImport(file);
     this.previous = [];
   }
 }

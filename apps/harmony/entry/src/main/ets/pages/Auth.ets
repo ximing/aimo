@@ -5,6 +5,8 @@ import { discardImports } from '../incoming/Inbox'
 import { api } from '../core/Api'
 import { User } from '../core/Models'
 import { errorText } from '../core/Protocol'
+import { ARadius, ASize } from '../design/Tokens'
+import { AScroll } from '../design/Scrolling'
 
 interface MobileProof { code: string; verifier: string }
 interface Credentials {
@@ -146,61 +148,242 @@ export struct Auth {
 
   build() {
     Scroll() {
-      Column({ space: 15 }) {
-        Image($r('app.media.logo')).width(68).height(68).borderRadius(18).margin({ bottom: 4 })
-        Text('Aimo').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        Text(this.signup ? '创建账户' : '登录你的卡片笔记').fontSize(15)
-          .fontColor($r('app.color.muted')).margin({ bottom: 20 })
-        if (this.incomingCount > 0) {
-          Row({ space: 8 }) {
-            Text('登录后可编辑分享内容').fontSize(14).fontColor($r('app.color.ink'))
-            Button('取消接收').fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-              .onClick(() => discardImports())
+      Column() {
+        Column({ space: 14 }) {
+          Column({ space: 10 }) {
+            Image($r('app.media.logo'))
+              .width(64)
+              .height(64)
+              .borderRadius(18)
+              .shadow({ radius: 18, color: $r('app.color.shadow'), offsetY: 5 })
+            Text('Aimo')
+              .fontSize(28)
+              .fontWeight(FontWeight.Bold)
+              .letterSpacing(0.8)
+              .fontColor($r('app.color.ink'))
+            Text(this.signup ? '创建你的卡片笔记账户' : '捕捉每一个想法')
+              .fontSize(14)
+              .fontColor($r('app.color.muted'))
+          }
+          .alignItems(HorizontalAlign.Center)
+          .margin({ bottom: 16 })
+
+          if (this.incomingCount > 0) {
+            Row({ space: 10 }) {
+              Text('登录后可编辑收到的分享内容')
+                .fontSize(13)
+                .fontColor($r('app.color.link'))
+                .layoutWeight(1)
+              Button('取消', { type: ButtonType.Capsule })
+                .fontSize(12.5)
+                .height(28)
+                .padding({ left: 10, right: 10 })
+                .fontColor($r('app.color.link'))
+                .backgroundColor($r('app.color.panel'))
+                .onClick(() => discardImports())
+            }
+            .width('100%')
+            .padding({ left: 14, right: 10, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.tint'))
+            .borderRadius(ARadius.md)
+          }
+
+          if (this.pending) {
+            Column({ space: 14 }) {
+              Text('输入 8 位登录码')
+                .fontSize(16)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.ink'))
+              Text('完成浏览器登录后请返回 Aimo。如未自动跳转，请在 90 秒内输入页面显示的登录码。')
+                .fontSize(13)
+                .lineHeight(20)
+                .fontColor($r('app.color.muted'))
+                .textAlign(TextAlign.Center)
+              TextInput({ text: this.pin, placeholder: '8 位数字登录码' })
+                .type(InputType.Number)
+                .maxLength(8)
+                .height(ASize.field)
+                .fontSize(18)
+                .textAlign(TextAlign.Center)
+                .fontColor($r('app.color.ink'))
+                .placeholderColor($r('app.color.muted'))
+                .backgroundColor($r('app.color.surface_muted'))
+                .borderRadius(ARadius.md)
+                .enabled(!this.busy)
+                .onChange((value: string) => this.enterPin(value))
+              if (this.error) {
+                Text(this.error)
+                  .fontColor($r('app.color.danger'))
+                  .fontSize(13)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+              }
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  if (this.busy) {
+                    LoadingProgress().width(16).height(16).color(Color.White)
+                  }
+                  Text(this.busy ? '验证中…' : '完成登录')
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Color.White)
+                }
+              }
+              .width('100%')
+              .height(44)
+              .borderRadius(ARadius.md)
+              .backgroundColor($r('app.color.accent'))
+              .enabled(!this.busy && this.pin.length === 8)
+              .onClick(() => this.unified(this.pin))
+
+              Button('返回登录页', { type: ButtonType.Normal })
+                .fontSize(14)
+                .height(38)
+                .backgroundColor(Color.Transparent)
+                .fontColor($r('app.color.link'))
+                .enabled(!this.busy)
+                .onClick(() => this.resetSignIn())
+            }
+            .width('100%')
+            .padding(20)
+            .backgroundColor($r('app.color.panel'))
+            .borderRadius(ARadius.xl)
+            .border({ width: 0.8, color: $r('app.color.line') })
+            .shadow({ radius: 14, color: $r('app.color.shadow'), offsetY: 4 })
+          } else {
+            Column({ space: 12 }) {
+              if (!this.signup) {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 8 }) {
+                    if (this.busy && !this.email.trim()) {
+                      LoadingProgress().width(16).height(16).color(Color.White)
+                    }
+                    Text('使用统一账号登录')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Color.White)
+                  }
+                }
+                .width('100%')
+                .height(46)
+                .borderRadius(ARadius.md)
+                .backgroundColor($r('app.color.accent'))
+                .enabled(!this.busy)
+                .onClick(() => this.unified(''))
+
+                Row({ space: 10 }) {
+                  Row().height(0.8).layoutWeight(1).backgroundColor($r('app.color.line'))
+                  Text('或使用邮箱').fontSize(12).fontColor($r('app.color.muted'))
+                  Row().height(0.8).layoutWeight(1).backgroundColor($r('app.color.line'))
+                }.width('100%').padding({ top: 4, bottom: 4 }).alignItems(VerticalAlign.Center)
+              }
+
+              TextInput({ placeholder: '邮箱地址', text: this.email })
+                .type(InputType.Email)
+                .height(ASize.field)
+                .fontSize(15)
+                .fontColor($r('app.color.ink'))
+                .placeholderColor($r('app.color.muted'))
+                .backgroundColor($r('app.color.surface_muted'))
+                .borderRadius(ARadius.md)
+                .onChange((value: string) => this.email = value)
+
+              TextInput({ placeholder: '密码', text: this.password })
+                .type(InputType.Password)
+                .height(ASize.field)
+                .fontSize(15)
+                .fontColor($r('app.color.ink'))
+                .placeholderColor($r('app.color.muted'))
+                .backgroundColor($r('app.color.surface_muted'))
+                .borderRadius(ARadius.md)
+                .onChange((value: string) => this.password = value)
+                .onSubmit(() => { if (!this.signup) this.submit() })
+
+              if (this.signup) {
+                TextInput({ placeholder: '确认密码', text: this.confirm })
+                  .type(InputType.Password)
+                  .height(ASize.field)
+                  .fontSize(15)
+                  .fontColor($r('app.color.ink'))
+                  .placeholderColor($r('app.color.muted'))
+                  .backgroundColor($r('app.color.surface_muted'))
+                  .borderRadius(ARadius.md)
+                  .onChange((value: string) => this.confirm = value)
+
+                TextInput({ placeholder: '昵称（可选）', text: this.name })
+                  .height(ASize.field)
+                  .fontSize(15)
+                  .fontColor($r('app.color.ink'))
+                  .placeholderColor($r('app.color.muted'))
+                  .backgroundColor($r('app.color.surface_muted'))
+                  .borderRadius(ARadius.md)
+                  .onChange((value: string) => this.name = value)
+              }
+
+              if (this.error || this.notice) {
+                Row() {
+                  Text(this.error || this.notice)
+                    .fontSize(13)
+                    .lineHeight(19)
+                    .fontColor(this.error ? $r('app.color.danger') : $r('app.color.link'))
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .backgroundColor(this.error ? $r('app.color.danger_bg') : $r('app.color.tint'))
+                .borderRadius(ARadius.sm)
+              }
+
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  if (this.busy && !!this.email.trim()) {
+                    LoadingProgress().width(16).height(16)
+                      .color(this.signup ? Color.White : $r('app.color.link'))
+                  }
+                  Text(this.busy ? '请稍候…' : this.signup ? '创建账户' : '邮箱登录')
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.signup ? Color.White : $r('app.color.link'))
+                }
+              }
+              .width('100%')
+              .height(44)
+              .margin({ top: 4 })
+              .borderRadius(ARadius.md)
+              .backgroundColor(this.signup ? $r('app.color.accent') : $r('app.color.tint'))
+              .enabled(!this.busy)
+              .onClick(() => this.submit())
+            }
+            .width('100%')
+            .padding(20)
+            .backgroundColor($r('app.color.panel'))
+            .borderRadius(ARadius.xl)
+            .border({ width: 0.8, color: $r('app.color.line') })
+            .shadow({ radius: 14, color: $r('app.color.shadow'), offsetY: 4 })
+
+            Button(this.signup ? '已有账户，返回登录' : '没有账户？创建新账户', { type: ButtonType.Normal })
+              .fontSize(14)
+              .height(40)
+              .margin({ top: 4 })
+              .backgroundColor(Color.Transparent)
+              .fontColor($r('app.color.link'))
+              .enabled(!this.busy)
+              .onClick(() => this.switchForm())
           }
         }
-        if (this.pending) {
-          Text('登录后请从浏览器返回 Aimo。无法跳转时，请在 90 秒内输入登录码。')
-            .fontSize(14).fontColor($r('app.color.muted'))
-          TextInput({ text: this.pin, placeholder: '8 位登录码' }).type(InputType.Number).maxLength(8)
-            .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
-            .enabled(!this.busy).onChange((value: string) => this.enterPin(value))
-          Button('完成登录').width('100%').height(50).backgroundColor($r('app.color.link'))
-            .enabled(!this.busy && this.pin.length === 8).onClick(() => this.unified(this.pin))
-          Button('返回登录页').backgroundColor(Color.Transparent).fontColor($r('app.color.link'))
-            .enabled(!this.busy).onClick(() => this.resetSignIn())
-          if (this.error) { Text(this.error).fontColor($r('app.color.danger')).fontSize(14) }
-        } else {
-          if (!this.signup) {
-            Button('使用统一账号登录').width('100%').height(50)
-              .fontColor(Color.White).backgroundColor($r('app.color.link')).enabled(!this.busy)
-              .onClick(() => this.unified(''))
-          }
-          TextInput({ placeholder: '邮箱', text: this.email }).type(InputType.Email)
-            .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
-            .onChange((value: string) => this.email = value)
-          TextInput({ placeholder: '密码', text: this.password }).type(InputType.Password)
-            .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
-            .onChange((value: string) => this.password = value)
-            .onSubmit(() => { if (!this.signup) this.submit() })
-          if (this.signup) {
-            TextInput({ placeholder: '确认密码', text: this.confirm }).type(InputType.Password)
-              .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
-              .onChange((value: string) => this.confirm = value)
-            TextInput({ placeholder: '昵称（可选）', text: this.name })
-              .height(52).backgroundColor($r('app.color.panel')).borderRadius(14)
-              .onChange((value: string) => this.name = value)
-          }
-          if (this.error || this.notice) {
-            Text(this.error || this.notice).fontSize(14)
-              .fontColor(this.error ? $r('app.color.danger') : $r('app.color.link'))
-          }
-          Button(this.busy ? '请稍候…' : this.signup ? '注册' : '邮箱登录').width('100%').height(50).margin({ top: 6 })
-            .fontColor($r('app.color.link')).backgroundColor($r('app.color.tint')).enabled(!this.busy)
-            .onClick(() => this.submit())
-          Button(this.signup ? '已有账户，返回登录' : '创建新账户').backgroundColor(Color.Transparent)
-            .fontColor($r('app.color.link')).enabled(!this.busy).onClick(() => this.switchForm())
-        }
-      }.width('100%').constraintSize({ maxWidth: 438 }).padding({ top: 36, bottom: 36, left: 28, right: 28 })
-    }.height('100%').width('100%').backgroundColor($r('app.color.paper')).scrollBar(BarState.Off)
+        .width('100%')
+        .constraintSize({ maxWidth: 420 })
+        .padding({ top: 44, bottom: 40, left: 20, right: 20 })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: '100%' })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    }
+    .height('100%')
+    .width('100%')
+    .backgroundColor($r('app.color.paper'))
+    .scrollBar(BarState.Off)
+    .edgeEffect(AScroll.edge, AScroll.page)
   }
 }

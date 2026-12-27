@@ -165,3 +165,11 @@ test('leaving the editor mid-upload prevents the old draft writing into the next
     undefined, () => valid), /已取消/)
   assert.equal(writes, 0)
 })
+
+test('editor uses 500ms async autosave debounce and keeps editing non-blocking during recognition', () => {
+  const editorSrc = source('Editor')
+  assert.match(editorSrc, /this\.flushAsync\(\);\s*\}, 500\)/)
+  assert.match(editorSrc, /await store\.writeAsync\(snapshot\)/)
+  assert.match(editorSrc, /!this\.recognizing/)
+  assert.match(editorSrc, /正在识别文字，请等待完成或点停止等待后保存/)
+})

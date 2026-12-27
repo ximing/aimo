@@ -83,6 +83,9 @@ export class VoiceCapture {
     if (!active()) {
       throw new Error('已取消录音');
     }
+    if (typeof canIUse === 'function' && !canIUse('SystemCapability.Multimedia.Media.AVRecorder')) {
+      throw new Error('当前设备不支持录音');
+    }
     const name = 'voice-' + Date.now() + '.m4a';
     const path = storagePath(context.filesDir, name);
     this.clip = new DraftFile(path, name, 'audio/mp4', '', true);

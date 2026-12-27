@@ -1,13 +1,21 @@
 import { callbackPrefix } from '../core/LoginAttempt'
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit'
+import { AbilityConstant, errorManager, UIAbility, Want } from '@kit.AbilityKit'
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI'
+import { hilog } from '@kit.PerformanceAnalysisKit'
 import { initAccount } from '../account/Preferences'
 import { notificationIsReview, notificationMemoId, unwatchPushToken, watchPushToken } from '../account/Push'
 import { discardImports, receiveShare } from '../incoming/Inbox'
 import { Crease } from '../core/Layout'
+import { api } from '../core/Api'
+import { audioPlayer } from '../core/AudioPlayer'
 
 export default class EntryAbility extends UIAbility {
   private main?: window.Window
+  private readonly onRejection: errorManager.GlobalObserver = (reason: errorManager.GlobalError): void => {
+    const name = reason?.name || 'Error'
+    const message = reason?.message || ''
+    hilog.error(0x0000, 'Aimo', 'Unhandled rejection: %{public}s: %{public}s', name, message)
+  }
 
   private navigate(want: Want): void {
     if (want.uri?.startsWith(callbackPrefix)) {
@@ -27,6 +35,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    try {
+      errorManager.on('globalUnhandledRejectionDetected', this.onRejection)
+    } catch (_) {}
     initAccount(this.context)
     watchPushToken(this)
     this.navigate(want)
@@ -79,6 +90,11 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('workspaceActive', Date.now())
   }
 
+  onBackground(): void {
+    AppStorage.setOrCreate('appBackground', Date.now())
+    audioPlayer.pause()
+  }
+
   onWindowStageDestroy(): void {
     try {
       if (display.isFoldable()) {
@@ -91,6 +107,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    try {
+      errorManager.off('globalUnhandledRejectionDetected', this.onRejection)
+    } catch (_) {}
+    audioPlayer.release()
+    api.closeSession()
     discardImports()
     unwatchPushToken()
   }

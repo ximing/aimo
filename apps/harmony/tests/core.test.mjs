@@ -112,11 +112,12 @@ test('only supported media locations and well formed notification IDs are accept
 // Load the production client with in-memory kit implementations, no account or network required.
 const clientSource = source('core/Api').replace(/^import .* from '@kit.*'$/gm, '')
   .replace("'./Protocol'", "'" + protocol + "'")
-const { Client } = await import(moduleUrl(clientSource + '\nexport {Client}'))
+const { Client, Unreachable, RequestCanceled, classifyRcpError } = await import(moduleUrl(clientSource + '\nexport {Client}'))
+const { MemCache } = await import(moduleUrl(source('core/Cache')))
 
 function setup() {
   let stored
-  const requests = [], closed = [], deleted = [], copied = []
+  const requests = [], sessions = [], closed = [], canceled = [], deleted = [], copied = []
   globalThis.asset = {
     Tag: { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, CONFLICT_RESOLUTION: 5 },
     Accessibility: { DEVICE_UNLOCKED: 1 }, ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 0 },
@@ -137,14 +138,21 @@ function setup() {
   globalThis.rcp = {
     Request: class { constructor(url, method, headers) { Object.assign(this, { url, method, headers }) } },
     MultipartForm: class { constructor(fields) { this.fields = fields } },
-    createSession: () => ({
-      fetch: request => { requests.push(request); return mock.reply() },
-      close: () => closed.push(true)
-    })
+    createSession: () => {
+      const id = sessions.length + 1
+      const session = {
+        id,
+        fetch: request => { requests.push(request); return mock.reply(request, session) },
+        cancel: request => canceled.push(request),
+        close: () => closed.push(id)
+      }
+      sessions.push(session)
+      return session
+    }
   }
   const client = new Client()
   client.init('/cache', () => { mock.expired = true })
-  return { client, mock, requests, closed, deleted, copied }
+  return { client, mock, requests, sessions, closed, canceled, deleted, copied }
 }
 
 test('session restore, bearer authorization and logout never send credentials on login', async () => {
@@ -159,6 +167,7 @@ test('session restore, bearer authorization and logout never send credentials on
   assert.equal(requests[1].headers.authorization, 'Bearer fixture')
   assert.equal(requests[1].configuration.transfer.autoRedirect, false)
   await resumed.clear()
+  client.closeSession()
   await assert.rejects(() => resumed.get('/memos'), /登录/)
   assert.equal(await new Client().restore(), false)
   assert.equal(closed.length, 2)
@@ -214,4 +223,87 @@ test('entry ability respects the system rotation lock switch', () => {
   const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module
   const ability = manifest.abilities.find(a => a.name === manifest.mainElement)
   assert.equal(ability.orientation, 'auto_rotation_restricted')
+})
+
+test('classifyRcpError distinguishes cancellation, network errors, TLS failures, and other RCP errors', () => {
+  assert.ok(classifyRcpError({ code: 1007900992 }) instanceof RequestCanceled)
+  for (const code of [1007900005, 1007900006, 1007900007, 1007900028, 1007900052,
+    1007900055, 1007900056, 1007900065, 1007900092, 1007900986]) {
+    assert.ok(classifyRcpError({ code }) instanceof Unreachable)
+  }
+  assert.ok(classifyRcpError(new Error('no code')) instanceof Unreachable)
+  for (const code of [1007900035, 1007900058, 1007900059, 1007900060, 1007900077, 1007900090]) {
+    const err = classifyRcpError({ code })
+    assert.equal(err instanceof Unreachable, false)
+    assert.match(err.message, /安全连接校验失败/)
+  }
+  const other = classifyRcpError({ code: 1007900123 })
+  assert.equal(other instanceof Unreachable, false)
+  assert.equal(other instanceof RequestCanceled, false)
+  assert.match(other.message, /网络请求失败/)
+})
+
+test('rcp session is reused across requests, recreated on closed session or repeated timeouts, and supports cancellable download', async () => {
+  const { client, mock, requests, sessions, closed, canceled } = setup()
+  await client.signIn('fixture')
+  await client.get('/memos')
+  await client.get('/tags')
+  assert.equal(sessions.length, 1)
+  assert.equal(closed.length, 0)
+
+  // Session closed (1007900993) resets and retries once transparently.
+  let closedOnce = false
+  mock.reply = async () => {
+    if (!closedOnce) {
+      closedOnce = true
+      throw { code: 1007900993 }
+    }
+    return { statusCode: 200, toString: () => '{"code":0,"data":{"ok":true}}' }
+  }
+  await client.get('/memos')
+  assert.equal(sessions.length, 2)
+  assert.equal(closed.length, 1)
+
+  // Two consecutive 1007900028 timeouts reset the session.
+  mock.reply = async () => { throw { code: 1007900028 } }
+  await assert.rejects(client.get('/memos'), Unreachable)
+  assert.equal(closed.length, 1)
+  await assert.rejects(client.get('/memos'), Unreachable)
+  assert.equal(closed.length, 2)
+
+  // Download streams to destination file and can be canceled.
+  let rejectDownload
+  mock.reply = (req) => new Promise((_res, rej) => { rejectDownload = () => rej({ code: 1007900992 }) })
+  const handle = client.download('https://m.aimo.plus/a.bin', '/cache/a.bin', 5000)
+  const dlReq = requests.at(-1)
+  assert.deepEqual(dlReq.destination, { kind: 'file', file: '/cache/a.bin' })
+  assert.equal(dlReq.configuration.transfer.autoRedirect, true)
+  assert.equal(dlReq.configuration.transfer.timeout.transferMs, 5000)
+  handle.cancel()
+  assert.equal(canceled.at(-1), dlReq)
+  rejectDownload()
+  await assert.rejects(handle.promise, RequestCanceled)
+})
+
+test('MemCache scopes by owner, honors TTL, supports prefix invalidation and clear', async () => {
+  const cache = new MemCache()
+  cache.setOwner('u1')
+  cache.set('tags:all', ['a', 'b'], 60000)
+  cache.set('tags:top', ['a'], 60000)
+  cache.set('cats:all', ['c'], 60000)
+  cache.set('short', 42, 10)
+  assert.deepEqual(cache.get('tags:all'), ['a', 'b'])
+  cache.invalidate('tags:')
+  assert.equal(cache.get('tags:all'), undefined)
+  assert.equal(cache.get('tags:top'), undefined)
+  assert.deepEqual(cache.get('cats:all'), ['c'])
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(cache.get('short'), undefined)
+  cache.setOwner('u1')
+  assert.deepEqual(cache.get('cats:all'), ['c'])
+  cache.setOwner('u2')
+  assert.equal(cache.get('cats:all'), undefined)
+  cache.set('k', 'v', 60000)
+  cache.clear()
+  assert.equal(cache.get('k'), undefined)
 })

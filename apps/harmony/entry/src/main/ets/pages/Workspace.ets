@@ -4,19 +4,26 @@ import { DraftFile } from '../editor/EditorData'
 import { latestDraft } from '../editor/DraftStore'
 import { peekImport, finishImport, claimFiles, Incoming } from '../incoming/Inbox'
 import { offline } from '../core/Offline'
+import { memCache } from '../core/Cache'
+import { audioPlayer } from '../core/AudioPlayer'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { api } from '../core/Api'
 import { User, Memo, Attachment, MemoFilter, Category } from '../core/Models'
 import { Crease, Panes, panes } from '../core/Layout'
 import { validMemoId, errorText } from '../core/Protocol'
 import { readPreference, writePreference } from '../account/Preferences'
-import { Activity } from '../discover/Highlights'
 import { Discover } from '../discover/Discover'
+import { FilterOptions } from '../discover/FilterOptions'
 import { Settings, SettingsController } from '../account/Settings'
 import { Editor, EditorController } from '../editor/Editor'
 import { Detail } from './Detail'
-import { Timeline } from './Timeline'
+import { Timeline, TimelineController } from './Timeline'
 import { Viewer, ViewerController } from './Viewer'
+import { SidebarContent } from '../components/SidebarDrawer'
+import { BusyHud } from '../design/Skeleton'
+import { EmptyState, IconBtn } from '../design/UiKit'
+import { ARadius, ASize } from '../design/Tokens'
+import { AScroll } from '../design/Scrolling'
 
 interface CategoryResult {
   categories: Category[]
@@ -25,6 +32,15 @@ interface CategoryResult {
 interface MoveRequest {
   content: string
   categoryId: string | null
+}
+
+interface VisibilityRequest {
+  content: string
+  isPublic: boolean
+}
+
+interface MemoUpdateReply {
+  memo?: Memo
 }
 
 export class WorkspaceController {
@@ -49,9 +65,13 @@ export struct Workspace {
   @State private filter: MemoFilter = new MemoFilter()
   @State private categories: Category[] = []
   @State private revision: number = 0
+  @State private detailRevision: number = 0
   @State private editing: string = ''
   @State private busy: boolean = false
   @State private moving?: Memo = undefined
+  @State private drawerOpen: boolean = false
+  @State private filterOpen: boolean = false
+  @State private showShortcuts: boolean = false
   @State private media: Attachment[] = []
   private mediaIndex: number = 0
   private areaWidth: number = 0
@@ -64,11 +84,15 @@ export struct Workspace {
   private readonly editor: EditorController = new EditorController()
   private readonly settings: SettingsController = new SettingsController()
   private readonly viewer: ViewerController = new ViewerController()
+  private readonly timeline: TimelineController = new TimelineController()
   private active: boolean = true
 
   aboutToAppear(): void {
     this.controller.back = () => this.back()
-    this.controller.hide = () => this.editor.background()
+    this.controller.hide = () => {
+      audioPlayer.pause()
+      this.editor.background()
+    }
     try {
       const saved = JSON.parse(readPreference('filter.' + this.user.uid)) as MemoFilter
       if (saved && Array.isArray(saved.tagNames) && Array.isArray(saved.tagIds)) this.filter = saved
@@ -97,7 +121,7 @@ export struct Workspace {
   private resumeDraft(): void {
     if (this.draft === undefined || this.editing || this.busy) return
     if (this.draft) this.edit(this.draft, true)
-    else this.create('text')
+    else this.openEditor('text')
   }
 
   private edit(id: string, resume: boolean = false): void {
@@ -119,12 +143,13 @@ export struct Workspace {
         this.original = undefined
         this.recoverId = id
       }
-      if (this.active) this.create('text')
+      if (this.active) this.openEditor('text')
     })
   }
 
   private measure(): void {
     this.layout = panes(this.areaWidth, this.areaHeight, this.folds)
+    if (this.layout.rail > 0 && this.drawerOpen) this.drawerOpen = false
   }
 
   private toast(message: string): void {
@@ -132,9 +157,18 @@ export struct Workspace {
     try { this.getUIContext().getPromptAction().showToast({ message: message }) } catch (_) {}
   }
 
-  private async loadCategories(): Promise<void> {
+  private async loadCategories(force: boolean = false): Promise<void> {
+    if (!force) {
+      const cached = memCache.get<Category[]>('categories')
+      if (cached) {
+        this.categories = cached
+        return
+      }
+    }
     try {
-      this.categories = (await api.get<CategoryResult>('/categories')).categories
+      const categories = (await api.get<CategoryResult>('/categories')).categories
+      memCache.set<Category[]>('categories', categories, 300000)
+      if (this.active) this.categories = categories
     } catch (_) {}
   }
 
@@ -144,13 +178,22 @@ export struct Workspace {
 
   private open(id: string, follow: boolean = false): void {
     if (!validMemoId(id) || id === this.selected() || this.editing) return
+    this.drawerOpen = false
+    this.filterOpen = false
+    if (this.route && this.route !== 'search') this.route = ''
     this.history = follow ? this.history.concat([id]) : [id]
   }
 
   private show(route: string): void {
     if (this.editing || this.busy) return
+    this.drawerOpen = false
+    this.filterOpen = false
     if (route === 'reset') {
       this.apply(new MemoFilter())
+      return
+    }
+    if (route === 'filter') {
+      this.filterOpen = true
       return
     }
     this.history = []
@@ -158,7 +201,8 @@ export struct Workspace {
   }
 
   private blocked(): boolean {
-    return !this.active || this.busy || this.media.length > 0 || !!this.moving || this.route === 'settings'
+    return !this.active || this.busy || this.media.length > 0 || !!this.moving ||
+      this.drawerOpen || this.filterOpen || this.showShortcuts || this.route === 'settings'
   }
 
   private shortcut(action: string): void {
@@ -168,7 +212,7 @@ export struct Workspace {
     } else if (this.editing) {
       this.toast('请先保存或退出当前编辑')
     } else if (action === 'new') {
-      this.create('text')
+      this.openEditor('text')
     } else {
       this.show('search')
       setTimeout(() => {
@@ -197,24 +241,31 @@ export struct Workspace {
     } else {
       this.initialShareText = item.text
       this.initialShareFiles = item.files
-      this.create('text')
+      this.openEditor('text')
     }
     if (item.skipped) this.toast('部分附件无法读取，请重新选择')
     finishImport(item, true)
   }
 
   private consumePush(): void {
-    if (this.blocked() || this.editing) return
+    if (!this.active || this.busy || this.media.length > 0 || !!this.moving || this.editing) return
     const item = peekImport()
     if (item) {
+      if (this.route === 'settings') return
+      this.drawerOpen = false
+      this.filterOpen = false
+      this.showShortcuts = false
       this.acceptShare(item, false)
       return
     }
     if (!this.pending) return
     const target = this.pending
     this.pending = ''
+    this.drawerOpen = false
+    this.filterOpen = false
+    this.showShortcuts = false
     if (target === '@home') this.show('')
-    else if (target === '@compose') this.create('text')
+    else if (target === '@compose') this.openEditor('text')
     else if (target === '@insights') this.show('insights')
     else if (target === '@review') this.show('reviews')
     else this.open(target)
@@ -223,6 +274,9 @@ export struct Workspace {
   private back(): boolean {
     if (this.busy) return true
     if (this.media.length) this.viewer.back()
+    else if (this.showShortcuts) this.showShortcuts = false
+    else if (this.filterOpen) this.filterOpen = false
+    else if (this.drawerOpen) this.drawerOpen = false
     else if (this.moving) this.moving = undefined
     else if (this.editing) this.editor.back()
     else if (this.history.length) this.history = this.history.slice(0, -1)
@@ -235,15 +289,21 @@ export struct Workspace {
 
   private apply(filter: MemoFilter): void {
     this.filter = filter
-    this.route = ''
+    this.filterOpen = false
+    if (this.route === 'filter') this.route = ''
     this.history = []
     this.revision++
     this.loadCategories()
     writePreference('filter.' + this.user.uid, JSON.stringify(filter)).catch(() => this.toast('筛选只在本次登录生效'))
   }
 
-  private create(mode: string): void {
-    if (!this.editing) this.editing = mode
+  private openEditor(mode: string): void {
+    if (!this.editing) {
+      if (mode === 'voice') audioPlayer.pause()
+      this.drawerOpen = false
+      this.filterOpen = false
+      this.editing = mode
+    }
   }
 
   private closeEditor(saved?: Memo): void {
@@ -255,12 +315,14 @@ export struct Workspace {
     this.initialShareFiles = []
     this.findDraft()
     if (saved) {
+      memCache.invalidate('activity')
+      memCache.invalidate('categories')
       this.revision++
       if (saved.pending) {
         this.history = []
         this.route = ''
       } else if (saved.memoId !== this.selected()) this.open(saved.memoId, !!this.selected())
-      this.loadCategories()
+      this.loadCategories(true)
     }
     // Allow ArkUI to remove the closed editor before mounting the next share.
     setTimeout(() => this.consumePush(), 50)
@@ -268,6 +330,7 @@ export struct Workspace {
 
   private view(files: Attachment[], index: number): void {
     if (!files[index]) return
+    audioPlayer.pause()
     this.mediaIndex = index
     this.media = files
   }
@@ -297,8 +360,9 @@ export struct Workspace {
           this.run(async () => {
             await api.delete<Object>('/memos/' + encodeURIComponent(item.memoId))
             offline.forget(item.memoId)
+            memCache.invalidate('activity')
             this.history = this.history.filter((id: string) => id !== item.memoId)
-            this.revision++
+            this.timeline.remove(item.memoId)
             this.toast('笔记已删除')
           })
         } }
@@ -306,9 +370,35 @@ export struct Workspace {
     } else if (name === 'category') {
       this.moving = item
       this.loadCategories()
+    } else if (name === 'visibility') {
+      this.run(async () => {
+        const path = '/memos/' + encodeURIComponent(item.memoId)
+        const current = await api.get<Memo>(path)
+        const nextPublic = !current.isPublic
+        const request: VisibilityRequest = { content: current.content, isPublic: nextPublic }
+        const reply = await api.put<MemoUpdateReply>(path, request)
+        const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
+          memoId: current.memoId,
+          uid: current.uid,
+          content: current.content,
+          type: current.type,
+          categoryId: current.categoryId,
+          isPublic: nextPublic,
+          source: current.source,
+          attachments: current.attachments,
+          relations: current.relations,
+          tags: current.tags,
+          createdAt: current.createdAt,
+          updatedAt: Date.now()
+        }
+        offline.remember([updated])
+        this.timeline.patch(updated)
+        if (this.selected() === item.memoId) this.detailRevision++
+        this.toast(updated.isPublic ? '已设为公开' : '已设为私密')
+      })
     } else if (name === 'quote') {
       this.quote = item
-      this.create('text')
+      this.openEditor('text')
     } else if (name === 'edit') {
       this.edit(item.memoId)
     }
@@ -322,90 +412,315 @@ export struct Workspace {
       const path = '/memos/' + encodeURIComponent(item.memoId)
       const current = await api.get<Memo>(path)
       const request: MoveRequest = { content: current.content, categoryId: categoryId }
-      await api.put<Object>(path, request)
-      offline.forget(item.memoId)
-      this.revision++
+      const reply = await api.put<MemoUpdateReply>(path, request)
+      const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
+        memoId: current.memoId,
+        uid: current.uid,
+        content: current.content,
+        type: current.type,
+        categoryId: categoryId || undefined,
+        isPublic: current.isPublic,
+        source: current.source,
+        attachments: current.attachments,
+        relations: current.relations,
+        tags: current.tags,
+        createdAt: current.createdAt,
+        updatedAt: Date.now()
+      }
+      offline.remember([updated])
+      this.timeline.patch(updated)
+      if (this.selected() === item.memoId) this.detailRevision++
       this.moving = undefined
       this.toast('分类已更新')
     })
   }
 
-  @Builder
-  categoryPicker() {
-    Stack() {
-      Column({ space: 8 }) {
-        Text('修改分类').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).padding(10)
-        List() {
-          ListItem() {
-            Button('无分类').width('100%').backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
-              .onClick(() => this.move(null))
-          }
-          ForEach(this.categories, (category: Category) => {
-            ListItem() {
-              Button(category.name).width('100%').fontColor($r('app.color.ink'))
-                .backgroundColor(category.categoryId === this.moving?.categoryId ? $r('app.color.tint') : Color.Transparent)
-                .onClick(() => this.move(category.categoryId))
-            }
-          }, (category: Category) => category.categoryId)
-        }.width('100%').layoutWeight(1)
-        Button('取消').backgroundColor($r('app.color.tint')).fontColor($r('app.color.link'))
-          .onClick(() => this.back())
-      }.width('86%').height('72%').constraintSize({ maxWidth: 400, maxHeight: 510 }).padding(16)
-      .borderRadius(24).backgroundColor($r('app.color.panel'))
-    }.width('100%').height('100%').backgroundColor('#66000000')
+  private isContentRoute(): boolean {
+    return this.route === 'settings' || this.route === 'reviews' || this.route === 'insights'
   }
 
   @Builder
-  navItem(mode: string, label: string, icon: Resource) {
+  categoryRow(label: string, active: boolean, dotColor: ResourceColor, onPick: () => void) {
+    Row({ space: 10 }) {
+      Row().width(9).height(9).borderRadius(5).backgroundColor(dotColor)
+      Text(label)
+        .fontSize(15)
+        .fontWeight(active ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(active ? $r('app.color.link') : $r('app.color.ink'))
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (active) {
+        SymbolGlyph($r('sys.symbol.checkmark')).fontSize(15).fontColor([$r('app.color.accent')])
+      }
+    }
+    .width('100%')
+    .height(46)
+    .padding({ left: 14, right: 14 })
+    .borderRadius(ARadius.md)
+    .backgroundColor(active ? $r('app.color.tint') : Color.Transparent)
+    .stateStyles({
+      pressed: {
+        .backgroundColor($r('app.color.surface_muted'))
+      }
+    })
+    .onClick(onPick)
+  }
+
+  @Builder
+  categoryPicker() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#52000000')
+        .onClick(() => this.back())
+
+      Column({ space: 10 }) {
+        Row() {
+          Text('选择分类')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+          Blank()
+          IconBtn({
+            glyph: $r('sys.symbol.xmark'),
+            label: '关闭',
+            tint: $r('app.color.muted'),
+            iconSize: 16,
+            btnSize: 34,
+            tap: () => this.back()
+          })
+        }.width('100%').padding({ left: 4, right: 0 })
+
+        Divider().color($r('app.color.line'))
+
+        List({ space: 2 }) {
+          ListItem() {
+            this.categoryRow('无分类', !this.moving?.categoryId, $r('app.color.muted'), () => this.move(null))
+          }
+          ForEach(this.categories, (category: Category) => {
+            ListItem() {
+              this.categoryRow(
+                category.name,
+                category.categoryId === this.moving?.categoryId,
+                category.color || $r('app.color.category_fg'),
+                () => this.move(category.categoryId)
+              )
+            }
+          }, (category: Category) => category.categoryId)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(AScroll.edge, AScroll.nested)
+      }
+      .width('86%')
+      .height('68%')
+      .constraintSize({ maxWidth: 380, maxHeight: 460 })
+      .padding(16)
+      .borderRadius(ARadius.xl)
+      .backgroundColor($r('app.color.panel'))
+      .border({ width: 0.8, color: $r('app.color.line') })
+      .shadow({ radius: 28, color: $r('app.color.shadow'), offsetY: 10 })
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  shortcutRow(keys: string, label: string) {
     Row({ space: 12 }) {
-      Image(icon).width(22).height(22)
-      Text(label).fontSize(15).fontWeight(this.route === mode ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor($r('app.color.ink'))
-    }.width('100%').height(46).padding({ left: 15 }).borderRadius(12)
-    .backgroundColor(this.route === mode ? $r('app.color.tint') : Color.Transparent)
-    .onClick(() => this.show(mode))
+      Text(label).fontSize(14.5).fontColor($r('app.color.ink')).layoutWeight(1)
+      Text(keys)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.ink_secondary'))
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .backgroundColor($r('app.color.surface_muted'))
+        .borderRadius(ARadius.xs)
+        .border({ width: 0.6, color: $r('app.color.line') })
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  shortcutsSheet() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#52000000')
+        .onClick(() => { this.showShortcuts = false })
+
+      Column({ space: 6 }) {
+        Row() {
+          Text('外接键盘快捷键')
+            .fontSize(16.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+          Blank()
+          IconBtn({
+            glyph: $r('sys.symbol.xmark'),
+            label: '关闭',
+            tint: $r('app.color.muted'),
+            iconSize: 16,
+            btnSize: 34,
+            tap: () => { this.showShortcuts = false }
+          })
+        }.width('100%').padding({ bottom: 4 })
+
+        Divider().color($r('app.color.line'))
+
+        this.shortcutRow('Ctrl + N', '新建笔记')
+        Divider().color($r('app.color.line'))
+        this.shortcutRow('Ctrl + F', '语义搜索')
+        Divider().color($r('app.color.line'))
+        this.shortcutRow('Ctrl + S', '保存当前编辑')
+      }
+      .width('86%')
+      .constraintSize({ maxWidth: 340 })
+      .padding({ left: 18, right: 16, top: 14, bottom: 14 })
+      .borderRadius(ARadius.xl)
+      .backgroundColor($r('app.color.panel'))
+      .border({ width: 0.8, color: $r('app.color.line') })
+      .shadow({ radius: 28, color: $r('app.color.shadow'), offsetY: 10 })
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  drawerOverlay() {
+    Stack({ alignContent: Alignment.Start }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#52000000')
+        .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
+        .onClick(() => { this.drawerOpen = false })
+
+      Column() {
+        SidebarContent({
+          user: this.user,
+          activeRoute: this.route,
+          pinned: false,
+          onNavigate: (mode: string) => this.show(mode),
+          onLogout: () => {
+            this.drawerOpen = false
+            this.onLogout()
+          }
+        })
+      }
+      .width('82%')
+      .height('100%')
+      .constraintSize({ maxWidth: 296 })
+      .shadow({ radius: 24, color: $r('app.color.shadow'), offsetX: 4 })
+      .transition(TransitionEffect.move(TransitionEdge.START).animation({ duration: 220, curve: Curve.EaseOut }))
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  filterDrawerOverlay() {
+    Stack({ alignContent: Alignment.End }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#52000000')
+        .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
+        .onClick(() => { this.filterOpen = false })
+
+      Column() {
+        Row({ space: 4 }) {
+          Text('筛选与排序')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+            .layoutWeight(1)
+          IconBtn({
+            glyph: $r('sys.symbol.xmark'),
+            label: '关闭筛选',
+            tint: $r('app.color.ink_secondary'),
+            iconSize: 18,
+            btnSize: 38,
+            tap: () => { this.filterOpen = false }
+          })
+        }
+        .width('100%')
+        .height(ASize.header)
+        .padding({ left: 16, right: 8 })
+        .backgroundColor($r('app.color.panel'))
+        .alignItems(VerticalAlign.Center)
+
+        Divider().color($r('app.color.line'))
+
+        FilterOptions({
+          initialFilter: this.filter,
+          onApply: (filter: MemoFilter) => this.apply(filter)
+        }).layoutWeight(1)
+      }
+      .width('86%')
+      .height('100%')
+      .constraintSize({ maxWidth: 348 })
+      .backgroundColor($r('app.color.paper'))
+      .shadow({ radius: 24, color: $r('app.color.shadow'), offsetX: -4 })
+      .transition(TransitionEffect.move(TransitionEdge.END).animation({ duration: 220, curve: Curve.EaseOut }))
+    }.width('100%').height('100%')
   }
 
   @Builder
   sidebar() {
-    Scroll() {
-      Column({ space: 6 }) {
-        Row({ space: 10 }) {
-          Image($r('app.media.logo')).width(36).height(36).borderRadius(11)
-          Text('Aimo').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-        }.width('100%').padding({ left: 13, top: 12, bottom: 24 })
-        this.navItem('', '笔记列表', $r('app.media.ic_book'))
-        this.navItem('search', '搜索', $r('app.media.ic_search'))
-        this.navItem('reviews', '复习卡片', $r('app.media.ic_review'))
-        this.navItem('insights', '记录与回顾', $r('app.media.ic_chart'))
-        this.navItem('settings', '账户与设置', $r('app.media.ic_person'))
-        Text('Ctrl + N    新建\nCtrl + F    搜索\nCtrl + S    保存')
-          .fontSize(13).fontColor($r('app.color.muted')).lineHeight(26).width('100%').padding(15)
-      }.width('100%').padding(12)
-    }.width(this.layout.rail).height('100%').align(Alignment.Top).backgroundColor($r('app.color.panel'))
-      .visibility(this.layout.rail ? Visibility.Visible : Visibility.None).enabled(!this.editing)
+    Column() {
+      SidebarContent({
+        user: this.user,
+        activeRoute: this.route,
+        pinned: true,
+        onNavigate: (mode: string) => this.show(mode),
+        onShortcuts: () => { this.showShortcuts = true },
+        onLogout: this.onLogout
+      })
+    }
+    .width(this.layout.rail)
+    .height('100%')
+    .border({ width: { right: 0.8 }, color: $r('app.color.line') })
+    .visibility(this.layout.rail ? Visibility.Visible : Visibility.None)
+    .enabled(!this.editing)
   }
 
   @Builder
   master() {
     Column() {
-      if (this.draft !== undefined && !this.editing && !this.route) {
-        Button('继续上次未保存的草稿').fontSize(14).fontColor($r('app.color.link'))
-          .backgroundColor($r('app.color.tint')).height(38).width('92%').margin({ top: 8 })
-          .onClick(() => this.resumeDraft())
+      if (this.draft !== undefined && !this.editing && (!this.route || this.isContentRoute())) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.pencil_line')).fontSize(15).fontColor([$r('app.color.link')])
+          Text('继续上次未保存的草稿')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.link'))
+            .layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.link')])
+        }
+        .padding({ left: 14, right: 12, top: 9, bottom: 9 })
+        .margin({ left: 12, right: 12, top: 8, bottom: 2 })
+        .backgroundColor($r('app.color.tint'))
+        .borderRadius(ARadius.md)
+        .onClick(() => this.resumeDraft())
       }
       Timeline({
+        controller: this.timeline,
         onSynced: () => {
           this.revision++
           this.refreshCards()
         },
         onRefreshed: () => this.refreshCards(),
+        onMenu: () => { this.drawerOpen = true },
+        onFilter: () => { this.filterOpen = true },
         selected: this.selected(), categories: this.categories, filter: this.filter, revision: this.revision,
         rail: this.layout.rail > 0, onOpen: (id: string) => this.open(id), onRoute: (mode: string) => this.show(mode),
-        onCreate: (mode: string) => this.create(mode), onAction: (name: string, item: Memo) => this.action(name, item),
+        onCreate: (mode: string) => this.openEditor(mode), onAction: (name: string, item: Memo) => this.action(name, item),
         onMedia: (files: Attachment[], index: number) => this.view(files, index)
-      }).layoutWeight(1).visibility(this.route ? Visibility.None : Visibility.Visible)
-      if (this.route && this.route !== 'settings') {
+      }).layoutWeight(1)
+        .visibility(!this.route || this.isContentRoute() ? Visibility.Visible : Visibility.None)
+
+      if (this.route === 'search') {
         ForEach([this.route], (value: string) => {
           Discover({
             mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
@@ -414,30 +729,11 @@ export struct Workspace {
           })
         }, (value: string) => value)
       }
-    }.width(this.layout.split && !this.layout.stacked ? this.layout.list : '100%')
+    }
+    .width(this.layout.split && !this.layout.stacked ? this.layout.list : '100%')
     .height(this.layout.stacked ? this.layout.list : '100%')
-    .visibility(this.layout.split || (!this.editing && !this.selected()) ? Visibility.Visible : Visibility.None)
+    .visibility(this.layout.split || (!this.editing && !this.selected() && !this.isContentRoute()) ? Visibility.Visible : Visibility.None)
     .enabled(!this.editing)
-  }
-
-  @Builder
-  overview() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Row() {
-          Text('记录与回顾').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-          Blank()
-          Button('复习卡片').fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-            .onClick(() => this.show('reviews'))
-        }.width('100%')
-        Activity()
-        Row({ space: 8 }) {
-          Image($r('app.media.ic_book')).width(22).height(22)
-          Text('选择一条笔记阅读，或记录新想法').fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
-        }.width('100%').margin({ top: 10 })
-        Button('写笔记').backgroundColor($r('app.color.accent')).onClick(() => this.create('text'))
-      }.width('100%').constraintSize({ maxWidth: 544 }).padding(20).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%')
   }
 
   @Builder
@@ -446,19 +742,35 @@ export struct Workspace {
       if (this.editing) {
         Column() {
           if (this.incomingCount > 0) {
-            Row({ space: 6 }) {
-              Text('收到分享').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
-              Button('忽略').fontSize(14).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+            Row({ space: 8 }) {
+              Text('收到外部系统分享')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ink'))
+                .layoutWeight(1)
+              Button('忽略', { type: ButtonType.Capsule })
+                .fontSize(12.5)
+                .height(30)
+                .fontColor($r('app.color.muted'))
+                .backgroundColor(Color.Transparent)
                 .onClick(() => {
                   const item = peekImport()
                   if (item) finishImport(item, false)
                 })
-              Button('加入当前笔记').fontSize(14).backgroundColor($r('app.color.accent'))
+              Button('加入当前笔记', { type: ButtonType.Capsule })
+                .fontSize(12.5)
+                .height(30)
+                .padding({ left: 12, right: 12 })
+                .fontColor(Color.White)
+                .backgroundColor($r('app.color.accent'))
                 .onClick(() => {
                   const item = peekImport()
                   if (item) this.acceptShare(item, true)
                 })
-            }.width('100%').padding(8).backgroundColor($r('app.color.tint'))
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.tint'))
           }
           Editor({
             uid: this.user.uid, recoverId: this.recoverId, initialShareText: this.initialShareText, initialShareFiles: this.initialShareFiles,
@@ -473,20 +785,38 @@ export struct Workspace {
             onAction: (name: string, item: Memo) => this.action(name, item),
             onMedia: (files: Attachment[], index: number) => this.view(files, index)
           })
-        }, (id: string) => id + ':' + this.revision)
-      } else if (this.layout.split && !this.route) {
-        this.overview()
+        }, (id: string) => id + ':' + this.revision + ':' + this.detailRevision)
+      } else if (this.route === 'settings') {
+        Settings({
+          user: this.user, controller: this.settings, onUpdated: this.onProfile, onLogout: this.onLogout,
+          onBack: () => {
+            this.route = ''
+            this.consumePush()
+          }
+        })
+      } else if (this.route === 'reviews' || this.route === 'insights') {
+        ForEach([this.route], (value: string) => {
+          Discover({
+            mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
+            onApply: (filter: MemoFilter) => this.apply(filter), onOpen: (id: string) => this.open(id),
+            onBack: () => this.show('')
+          })
+        }, (value: string) => value)
       } else if (this.layout.split) {
-        Column({ space: 16 }) {
-          Image($r('app.media.ic_book')).height(48).width(48)
-          Text('选择一条笔记阅读').fontSize(19).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
-          Button('写笔记').fontSize(15).height(42).margin({ top: 6 }).backgroundColor($r('app.color.accent'))
-            .onClick(() => this.create('text'))
-        }
+        EmptyState({
+          glyph: $r('sys.symbol.doc_text'),
+          title: '选择一条笔记阅读',
+          subtitle: '点选左侧列表查看详情与语义关联，或开始记录新想法。',
+          actionLabel: '写笔记',
+          onAction: () => this.openEditor('text')
+        })
       }
-    }.layoutWeight(1).align(Alignment.Center).backgroundColor($r('app.color.panel'))
+    }
+    .layoutWeight(1)
+    .align(Alignment.Center)
+    .backgroundColor($r('app.color.panel'))
     .keyboardShortcut('s', [ModifierKey.CTRL], () => this.shortcut('save'))
-    .visibility(this.layout.split || this.editing || this.selected() ? Visibility.Visible : Visibility.None)
+    .visibility(this.layout.split || this.editing || !!this.selected() || this.isContentRoute() ? Visibility.Visible : Visibility.None)
   }
 
   build() {
@@ -495,24 +825,31 @@ export struct Workspace {
       Flex({ direction: this.layout.stacked ? FlexDirection.Column : FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
         this.sidebar()
         this.master()
-        Blank().width(this.layout.stacked ? '100%' : this.layout.gap).height(this.layout.stacked ? this.layout.gap : '100%')
-          .flexGrow(0).flexShrink(0).backgroundColor($r('app.color.line'))
+        Blank()
+          .width(this.layout.stacked ? '100%' : this.layout.gap)
+          .height(this.layout.stacked ? this.layout.gap : '100%')
+          .flexGrow(0)
+          .flexShrink(0)
+          .backgroundColor($r('app.color.line'))
         this.content()
-      }.height('100%').width('100%')
-      .visibility(this.route === 'settings' || this.media.length ? Visibility.None : Visibility.Visible)
-      .enabled(!this.moving && !this.busy)
+      }
+      .height('100%')
+      .width('100%')
+      .visibility(this.media.length ? Visibility.None : Visibility.Visible)
+      .enabled(!this.moving && !this.drawerOpen && !this.filterOpen && !this.showShortcuts && !this.busy)
       .keyboardShortcut('f', [ModifierKey.CTRL], () => this.shortcut('search'))
-      if (this.route === 'settings') {
-        Settings({
-          user: this.user, controller: this.settings, onUpdated: this.onProfile, onLogout: this.onLogout,
-          onBack: () => {
-            this.route = ''
-            this.consumePush()
-          }
-        }).constraintSize({ maxWidth: 680 })
+
+      if (this.drawerOpen && !this.layout.rail) {
+        this.drawerOverlay()
+      }
+      if (this.filterOpen) {
+        this.filterDrawerOverlay()
       }
       if (this.moving) {
         this.categoryPicker()
+      }
+      if (this.showShortcuts) {
+        this.shortcutsSheet()
       }
       if (this.media.length) {
         Viewer({
@@ -524,11 +861,12 @@ export struct Workspace {
         })
       }
       if (this.busy) {
-        Stack() {
-          LoadingProgress().width(36).height(36).color($r('app.color.accent'))
-        }.width('100%').height('100%').backgroundColor('#32000000')
+        BusyHud({ label: '处理中…' })
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.paper'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.paper'))
     .keyboardShortcut('n', [ModifierKey.CTRL], () => this.shortcut('new'))
     .onAreaChange((oldArea: Area, area: Area) => {
       this.areaWidth = Number(area.width)

@@ -2,43 +2,91 @@
   "color": [
     {
       "name": "ink",
-      "value": "#EBF3EF"
+      "value": "#F2F4F5"
+    },
+    {
+      "name": "ink_secondary",
+      "value": "#B3BDBE"
     },
     {
       "name": "muted",
-      "value": "#A5B8B0"
+      "value": "#7D888A"
     },
     {
       "name": "paper",
-      "value": "#0E1816"
+      "value": "#101214"
     },
     {
       "name": "panel",
-      "value": "#182622"
+      "value": "#1A1D20"
+    },
+    {
+      "name": "surface_muted",
+      "value": "#25292E"
+    },
+    {
+      "name": "segment_face",
+      "value": "#2E343B"
     },
     {
       "name": "line",
-      "value": "#2C403A"
+      "value": "#2A2F35"
     },
     {
       "name": "accent",
-      "value": "#138571"
-    },
-    {
-      "name": "tint",
-      "value": "#22453D"
-    },
-    {
-      "name": "danger",
-      "value": "#FF9287"
-    },
-    {
-      "name": "window",
-      "value": "#0E1816"
+      "value": "#18A968"
     },
     {
       "name": "link",
-      "value": "#6DE0BD"
+      "value": "#4ADE80"
+    },
+    {
+      "name": "tint",
+      "value": "#173327"
+    },
+    {
+      "name": "category_bg",
+      "value": "#1B2C47"
+    },
+    {
+      "name": "category_fg",
+      "value": "#7CB3FF"
+    },
+    {
+      "name": "amber_bg",
+      "value": "#362714"
+    },
+    {
+      "name": "amber_fg",
+      "value": "#FBBF58"
+    },
+    {
+      "name": "danger",
+      "value": "#F87171"
+    },
+    {
+      "name": "danger_bg",
+      "value": "#3A1C1E"
+    },
+    {
+      "name": "skeleton",
+      "value": "#24292E"
+    },
+    {
+      "name": "skeleton_hi",
+      "value": "#2F353C"
+    },
+    {
+      "name": "pressed",
+      "value": "#14FFFFFF"
+    },
+    {
+      "name": "shadow",
+      "value": "#48000000"
+    },
+    {
+      "name": "window",
+      "value": "#101214"
     }
   ]
 }

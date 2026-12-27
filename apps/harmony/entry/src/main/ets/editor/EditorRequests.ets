@@ -2,8 +2,8 @@ import { api } from '../core/Api';
 import { offline } from '../core/Offline';
 import type { Attachment, Memo } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
-import type { DraftFile, EditorValues, Transcription } from './EditorData';
-import { memoWrite, voiceText } from './EditorData';
+import { DraftFile, memoWrite, voiceText } from './EditorData';
+import type { EditorValues, Transcription } from './EditorData';
 
 interface Upload {
   attachment: Attachment;
@@ -58,7 +58,7 @@ async function uploadFile(file: DraftFile): Promise<string> {
 async function ensureUploaded(file: DraftFile, active: () => boolean): Promise<void> {
   ensureActive(active);
   if (!file.id) {
-    const pending = file.uploading || uploadFile(file);
+    const pending: Promise<string> = file.uploading ?? uploadFile(file);
     file.uploading = pending;
     try {
       file.id = await pending;
@@ -123,7 +123,7 @@ export async function transcribe(file: DraftFile, active: () => boolean): Promis
     const url = await attachmentUrl(file, active);
     ensureActive(active);
     if (!file.taskId) {
-      const pending = file.submitting || submitVoice(url);
+      const pending: Promise<string> = file.submitting ?? submitVoice(url);
       file.submitting = pending;
       try {
         file.taskId = await pending;

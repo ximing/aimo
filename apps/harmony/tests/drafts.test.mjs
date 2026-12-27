@@ -13,15 +13,19 @@ const platform = url([
   'export const util={generateRandomUUID:randomUUID, TextEncoder:class { encodeInto(text){return new TextEncoder().encode(text)} }}',
   'export const receipts = new Set()',
   'export const offline = {accepted:id => receipts.has(id)}',
+  'export const compressPhoto = async (path, name, mime) => ({ path, name, mime, changed: false })',
   'export const fileUri={FileUri:class { constructor(uri){ this.name=uri.split("/").at(-1) } }}',
   'export const fakeFiles = new Map()',
   'export const io = { ...fs, accessSync:fs.existsSync, listFileSync:fs.readdirSync,',
   ' OpenMode:{CREATE:64, WRITE_ONLY:1, READ_ONLY:0},',
   ' readTextSync:p=>fs.readFileSync(p,"utf8"), mkdirSync:p=>fs.mkdirSync(p,{recursive:true}),',
   ' openSync:(p,mode)=>({fd:fs.openSync(fakeFiles.get(p) || p,mode ? "w":"r")}),',
-  ' closeSync:file=>fs.closeSync(file.fd), statSync:fd=>fs.fstatSync(fd),',
+  ' open:async (p,mode)=>({fd:fs.openSync(fakeFiles.get(p) || p,mode ? "w":"r")}),',
+  ' closeSync:file=>fs.closeSync(file.fd), close:async file=>fs.closeSync(file.fd), statSync:fd=>fs.fstatSync(fd),',
   ' copyFile:async (fd,to)=>fs.writeFileSync(to,fs.readFileSync(fd)),',
-  ' writeSync:(fd,data)=>fs.writeSync(fd,Buffer.from(data)) }',
+  ' writeSync:(fd,data)=>fs.writeSync(fd,Buffer.from(data)),',
+  ' write:async (fd,data)=>fs.writeSync(fd,Buffer.from(data)),',
+  ' rename:async (a,b)=>fs.renameSync(a,b), unlink:async p=>fs.unlinkSync(p) }',
 ].join('\n'))
 const { io, fakeFiles, receipts } = await import(platform)
 const data = url(source('editor/EditorData').replace("'../core/Protocol'", "'" + url(source('core/Protocol')) + "'"))
@@ -30,6 +34,7 @@ function prepare(name) {
     .replace(/^import .* from '@kit\..*$/gm,'')
     .replace("import { Attachment, Memo } from '../core/Models';",'')
     .replace("'../core/Offline'", "'" + platform + "'")
+    .replace("'../core/ImageUtil'", "'" + platform + "'")
     .replace("'./EditorData'", "'" + data + "'")
     .replace(/^/, 'import { io as fs, fileUri, util } from "' + platform + '";\n')
 }
@@ -247,7 +252,7 @@ test('shortcut save transfers ownership at queue commit; backgrounding cannot re
   assert.equal(latestDraft(dir,'user'),undefined)
 })
 
-test('continuous input is throttled and flushed immediately in background; discard is durable', async t => {
+test('continuous input is debounced and flushed immediately in background; discard is durable', async t => {
   const dir=folder(t)
   const subject=editor(dir,{},2)
   subject.content='input'
@@ -256,7 +261,7 @@ test('continuous input is throttled and flushed immediately in background; disca
   const timer=subject.timer
   subject.content='input…'
   subject.changed()
-  assert.equal(subject.timer,timer)
+  assert.notEqual(subject.timer,timer)
   subject.controller.background()
   assert.equal(new DraftStore(dir,'user').read().values.content,'input…')
   await subject.controller.back()
@@ -288,4 +293,51 @@ test('a foreground recorder completing after session expiry persists under its o
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(new DraftStore(dir,'user').read().values.files[0].uri,audio.uri)
   assert.equal(latestDraft(dir,'another'),undefined)
+})
+
+test('writeAsync coalesces rapid autosaves, cleans removed files, and yields to newer sync writes or clear', async t => {
+  const dir = folder(t)
+  const store = new DraftStore(dir, 'user')
+  const f1 = new DraftFile(storagePath(dir, 'a.jpg'), 'a.jpg', 'image/jpeg', '', true)
+  const f2 = new DraftFile(storagePath(dir, 'b.jpg'), 'b.jpg', 'image/jpeg', '', true)
+  writeFileSync(f1.uri, 'one')
+  writeFileSync(f2.uri, 'two')
+
+  const origWrite = io.write
+  let writes = 0
+  let firstWriteStarted
+  const firstWriting = new Promise(resolve => { firstWriteStarted = resolve })
+  io.write = async (fd, data) => {
+    writes++
+    if (writes === 1) firstWriteStarted()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    return origWrite(fd, data)
+  }
+  try {
+    const p1 = store.writeAsync({ ...form(), content: 'v1', files: [f1] })
+    await firstWriting
+    const p2 = store.writeAsync({ ...form(), content: 'v2', files: [f1, f2] })
+    const p3 = store.writeAsync({ ...form(), content: 'v3', files: [f2] })
+    await Promise.all([p1, p2, p3])
+    assert.equal(writes, 2)
+    const restored = new DraftStore(dir, 'user').read()
+    assert.equal(restored.values.content, 'v3')
+    assert.equal(existsSync(f1.uri), false)
+    assert.equal(existsSync(f2.uri), true)
+
+    // Sync write supersedes an in-flight async write so stale content never overwrites it.
+    const slow = store.writeAsync({ ...form(), content: 'stale-async', files: [f2] })
+    store.write({ ...form(), content: 'sync-background', files: [f2] })
+    await slow
+    assert.equal(new DraftStore(dir, 'user').read().values.content, 'sync-background')
+
+    // Clear supersedes an in-flight async write so cleared draft never resurrects.
+    const racing = store.writeAsync({ ...form(), content: 'resurrect', files: [f2] })
+    store.clear([f2])
+    await racing
+    assert.equal(new DraftStore(dir, 'user').read(), undefined)
+    assert.equal(existsSync(f2.uri), false)
+  } finally {
+    io.write = origWrite
+  }
 })

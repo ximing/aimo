@@ -12,7 +12,7 @@ const sources = ['core/Models', 'core/Protocol', 'discover/Discovery', 'editor/E
   'core/Api', 'core/Offline', 'editor/EditorRequests'].map(name =>
   disk.readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8'))
 const compiled = stripTypeScriptTypes(sources.join('\n').replace(/^import .*$/gm, '') + '\nexport {Client}')
-const { api, Client, offline, Unreachable, saveDraft, DraftFile, MemoFilter, BASE_URL } =
+const { api, Client, offline, cloneNote, Unreachable, saveDraft, DraftFile, MemoFilter, BASE_URL } =
   await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
 const { O_RDWR, O_RDONLY, O_CREAT, O_TRUNC, O_WRONLY } = disk.constants
 const open = (path, flags) => ({ fd: disk.openSync(path, flags) })
@@ -245,4 +245,69 @@ test('only an explicit missing memo allows a private fork, never a proxy failure
   assert.equal(await offline.confirm(pending.memoId, 'conflict'), true)
   assert.equal(writes()[0].method, 'POST')
   assert.equal(JSON.parse(writes()[0].content).isPublic, false)
+})
+
+test('cloneNote produces an independent typed copy preserving DraftFile instances without promises', () => {
+  const file = new DraftFile('/tmp/a.jpg', 'a.jpg', 'image/jpeg', 'att-1', true)
+  file.taskId = 'task-9'
+  file.uploading = Promise.resolve('att-1')
+  const original = {
+    memoId: 'm1', uid: 'alice', content: 'orig', type: 'text', createdAt: 1, updatedAt: 2,
+    tags: [{ tagId: 't1', name: 'work' }],
+    attachments: [{ attachmentId: 'att-1', filename: 'a.jpg', url: '/a.jpg', type: 'image/jpeg', size: 10, createdAt: 1, properties: { width: 100, height: 200 } }],
+    relations: [{ memoId: 'm0', uid: 'alice', content: 'rel', type: 'text', createdAt: 1, updatedAt: 1 }]
+  }
+  const source = {
+    key: 'k1', created: 100, bytes: 10, state: 'waiting', hint: 'h', original,
+    values: {
+      content: 'body', source: 'https://example.test', isPublic: false, categoryId: 'c1',
+      tags: ['t1'], relations: [original.relations[0]], files: [file]
+    }
+  }
+  const copy = cloneNote(source)
+  assert.notEqual(copy, source)
+  assert.notEqual(copy.values, source.values)
+  assert.notEqual(copy.values.tags, source.values.tags)
+  assert.notEqual(copy.values.files[0], file)
+  assert.ok(copy.values.files[0] instanceof DraftFile)
+  assert.equal(copy.values.files[0].taskId, 'task-9')
+  assert.equal(copy.values.files[0].uploading, undefined)
+  assert.notEqual(copy.original, original)
+  assert.notEqual(copy.original.attachments[0].properties, original.attachments[0].properties)
+  copy.values.tags.push('mutated')
+  copy.values.files[0].name = 'changed.jpg'
+  copy.original.content = 'mutated'
+  assert.deepEqual(source.values.tags, ['t1'])
+  assert.equal(file.name, 'a.jpg')
+  assert.equal(original.content, 'orig')
+})
+
+test('remember and copy use async fs primitives cleanly when available', async () => {
+  const prev = { write: fs.write, fsync: fs.fsync, rename: fs.rename, stat: fs.stat }
+  let asyncWrites = 0, asyncFsyncs = 0, asyncStats = 0
+  fs.write = async (fd, buf) => { asyncWrites++; return disk.writeSync(fd, Buffer.from(buf)) }
+  fs.fsync = async fd => { asyncFsyncs++; disk.fsyncSync(fd) }
+  fs.rename = async (a, b) => disk.renameSync(a, b)
+  fs.stat = async fd => { asyncStats++; return disk.fstatSync(fd) }
+  try {
+    offline.remember([memo('async-1', 100)])
+    offline.remember([memo('async-2', 200)])
+    await offline.writeQueue
+    assert.equal(asyncWrites, 2)
+    assert.equal(asyncFsyncs, 2)
+    reopen()
+    assert.equal(offline.cached('async-1').memoId, 'async-1')
+    assert.equal(offline.cached('async-2').memoId, 'async-2')
+
+    const src = join(folder, 'async.jpg')
+    disk.writeFileSync(src, 'bytes')
+    const pending = await save([new DraftFile(src, 'async.jpg', 'image/jpeg')])
+    assert.equal(pending.pending, true)
+    assert.ok(asyncStats >= 2)
+  } finally {
+    fs.write = prev.write
+    fs.fsync = prev.fsync
+    fs.rename = prev.rename
+    fs.stat = prev.stat
+  }
 })

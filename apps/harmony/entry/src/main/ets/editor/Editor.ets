@@ -7,6 +7,8 @@ import { copySelection, disposeImport, thumbnail } from './ImportFiles';
 import { DraftStore } from './DraftStore';
 import { droppable, dropFiles } from './FileDrop';
 import { Metadata } from './Metadata';
+import { ARadius, ASize, fileBadge } from '../design/Tokens';
+import { AScroll } from '../design/Scrolling';
 
 export class EditorController {
   save: () => void = () => {};
@@ -59,6 +61,9 @@ export struct Editor {
   private starting: boolean = false;
   private clock: number = -1;
   private generation: number = 0;
+  private recognizeGeneration: number = 0;
+  private recognizeLabel: string = '';
+  private flushSeq: number = 0;
 
   aboutToAppear(): void {
     const existing = this.memo;
@@ -135,6 +140,7 @@ export struct Editor {
     this.tracking = false;
     this.disposed = true;
     this.generation++;
+    this.recognizeGeneration++;
     this.controller.back = () => {};
     this.controller.save = () => {};
     this.controller.background = () => {};
@@ -150,14 +156,40 @@ export struct Editor {
   }
 
   private changed(): void {
-    if (!this.tracking || this.disposed || this.saving || this.timer !== -1) return;
+    if (!this.tracking || this.disposed || this.saving) return;
+    if (this.timer !== -1) clearTimeout(this.timer);
     this.localState = '正在保存草稿…';
-    this.timer = setTimeout(() => this.flush(), 240);
+    this.timer = setTimeout(() => {
+      this.flushAsync();
+    }, 500);
+  }
+
+  private async flushAsync(): Promise<void> {
+    this.timer = -1;
+    if (!this.tracking || !this.dirty || this.saving || this.disposed) return;
+    const store = this.store;
+    if (!store) {
+      this.localState = '草稿未保存，请检查本机空间';
+      return;
+    }
+    const seq = ++this.flushSeq;
+    const snapshot = this.values();
+    try {
+      await store.writeAsync(snapshot);
+      if (!this.disposed && this.tracking && !this.saving && seq === this.flushSeq) {
+        this.localState = '草稿已存到本机';
+      }
+    } catch {
+      if (!this.disposed && this.tracking && !this.saving && seq === this.flushSeq) {
+        this.localState = '草稿未保存，请检查本机空间';
+      }
+    }
   }
 
   private flush(): boolean {
     if (this.timer !== -1) clearTimeout(this.timer);
     this.timer = -1;
+    this.flushSeq++;
     if (!this.tracking || !this.dirty || this.saving) return true;
     try {
       if (!this.store) throw new Error('无法保存草稿');
@@ -175,6 +207,7 @@ export struct Editor {
     this.tracking = false;
     if (this.timer !== -1) clearTimeout(this.timer);
     this.timer = -1;
+    this.flushSeq++;
     try {
       if (this.store) this.store.clear(this.files);
       else this.files.forEach((file: DraftFile) => disposeImport(file));
@@ -223,17 +256,18 @@ export struct Editor {
     this.progress = '正在导入文件…';
     try {
       const files = await dropFiles(this.context().filesDir, event);
-      this.progress = '';
+      this.progress = this.recognizing ? this.recognizeLabel : '';
       if (!this.accept('', files)) files.forEach((file: DraftFile) => disposeImport(file));
     } catch (error) {
       if (!this.disposed) this.error = (error as Error).message || '拖入失败，请改用文件选择器';
     } finally {
-      if (!this.disposed) this.progress = '';
+      if (!this.disposed) this.progress = this.recognizing ? this.recognizeLabel : '';
     }
   }
 
   private busy(): boolean {
-    return this.loadFailed || this.saving || this.creatingCategory || !!this.progress || this.recording;
+    return this.loadFailed || this.saving || this.creatingCategory || this.recording ||
+      (!!this.progress && (!this.recognizing || this.progress !== this.recognizeLabel));
   }
 
   private context(): common.UIAbilityContext {
@@ -244,7 +278,7 @@ export struct Editor {
     if (this.saving || this.creatingCategory || this.disposed || this.confirming) {
       return;
     }
-    if (this.loadFailed || (!this.dirty && !this.busy())) {
+    if (this.loadFailed || (!this.dirty && !this.busy() && !this.recognizing)) {
       this.onCancel();
       return;
     }
@@ -277,6 +311,10 @@ export struct Editor {
   }
 
   private async save(): Promise<void> {
+    if (this.recognizing) {
+      this.error = '正在识别文字，请等待完成或点停止等待后保存';
+      return;
+    }
     if (this.busy() || this.confirming || this.disposed) {
       return;
     }
@@ -324,7 +362,7 @@ export struct Editor {
   }
 
   private async useTool(mode: string): Promise<void> {
-    if (this.busy() || this.disposed) {
+    if (this.busy() || this.disposed || (mode === 'ocr' && this.recognizing)) {
       return;
     }
     this.error = '';
@@ -386,7 +424,7 @@ export struct Editor {
       }
     } finally {
       if (!this.disposed && this.generation === generation) {
-        this.progress = '';
+        this.progress = this.recognizing ? this.recognizeLabel : '';
       }
     }
   }
@@ -414,7 +452,7 @@ export struct Editor {
     } finally {
       this.starting = false;
       if (!this.disposed) {
-        this.progress = '';
+        this.progress = this.recognizing ? this.recognizeLabel : '';
       }
     }
   }
@@ -450,7 +488,7 @@ export struct Editor {
       await discardRecording(clip);
       return;
     }
-    this.progress = '';
+    this.progress = this.recognizing ? this.recognizeLabel : '';
     if (clip) {
       this.files = this.files.concat([clip]);
       this.dirty = true;
@@ -464,15 +502,17 @@ export struct Editor {
   }
 
   private async recognize(file: DraftFile): Promise<void> {
-    if (this.busy() || this.disposed) {
+    if (this.busy() || this.recognizing || this.disposed) {
       return;
     }
     const audio = file.mime.startsWith('audio/');
-    const current = ++this.generation;
-    const active = (): boolean => !this.disposed && current === this.generation;
+    const current = ++this.recognizeGeneration;
+    const active = (): boolean => !this.disposed && current === this.recognizeGeneration;
+    const label = audio ? '正在上传并转写…' : '正在提取图片文字…';
     this.recognizing = true;
+    this.recognizeLabel = label;
     this.error = '';
-    this.progress = audio ? '正在上传并转写…' : '正在提取图片文字…';
+    this.progress = label;
     try {
       const text = audio ? await transcribe(file, active) : await recognizeImage(file, active);
       if (active()) {
@@ -485,8 +525,11 @@ export struct Editor {
       }
     } finally {
       if (active()) {
-        this.progress = '';
         this.recognizing = false;
+        this.recognizeLabel = '';
+        if (this.progress === label) {
+          this.progress = '';
+        }
         this.flush();
       }
     }
@@ -501,120 +544,305 @@ export struct Editor {
   @Builder
   private header() {
     Row({ space: 8 }) {
-      Button('取消').fontColor($r('app.color.muted')).fontSize(15).backgroundColor(Color.Transparent)
+      Button('取消', { type: ButtonType.Normal })
+        .fontColor($r('app.color.ink_secondary'))
+        .fontSize(15)
+        .height(38)
+        .padding({ left: 8, right: 8 })
+        .borderRadius(ARadius.sm)
+        .backgroundColor(Color.Transparent)
         .enabled(!this.saving && !this.creatingCategory)
         .onClick(() => this.requestExit())
-      Text(this.memo ? '编辑笔记' : '新建笔记')
-        .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        .textAlign(TextAlign.Center).layoutWeight(1).maxLines(1)
-      Button(this.saving ? '保存中' : '保存').fontSize(15).fontColor(Color.White)
-        .backgroundColor($r('app.color.accent')).enabled(!this.busy())
-        .onClick(() => this.save())
-    }.width('100%').height(58)
+
+      Column({ space: 1 }) {
+        Text(this.memo ? '编辑笔记' : '新建笔记')
+          .fontSize(16.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ink'))
+          .maxLines(1)
+        if (this.dragging || this.conflict || this.localState) {
+          Text(this.dragging ? '松开即可添加文件' : this.conflict ? '原笔记已有更新，请核对草稿' : this.localState)
+            .fontSize(11)
+            .fontColor(this.dragging ? $r('app.color.link') :
+              this.conflict || this.loadFailed || this.localState.includes('未保存')
+                ? $r('app.color.danger') : $r('app.color.muted'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 5 }) {
+          if (this.saving) {
+            LoadingProgress().width(15).height(15).color(Color.White)
+          }
+          Text(this.saving ? '保存中' : '保存')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+        }
+      }
+      .height(34)
+      .padding({ left: 15, right: 15 })
+      .backgroundColor($r('app.color.accent'))
+      .enabled(!this.busy())
+      .onClick(() => this.save())
+    }
+    .width('100%')
+    .height(ASize.header)
+    .padding({ left: 8, right: 14 })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  private action(label: string, mode: string) {
-    Button(label).fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-      .height(38).padding({ left: 12, right: 12 }).margin({ right: 8, bottom: 8 })
-      .onClick(() => this.useTool(mode))
+  private action(glyph: Resource, label: string, mode: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        SymbolGlyph(glyph).fontSize(16).fontColor([$r('app.color.ink_secondary')])
+        Text(label).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink_secondary'))
+      }
+    }
+    .height(34)
+    .padding({ left: 11, right: 12 })
+    .borderRadius(ARadius.sm + 2)
+    .backgroundColor($r('app.color.surface_muted'))
+    .stateStyles({
+      pressed: {
+        .backgroundColor($r('app.color.tint'))
+      }
+    })
+    .onClick(() => this.useTool(mode))
+    .enabled(!(mode === 'ocr' && this.recognizing))
   }
 
   @Builder
   private statusBar() {
     if (this.error) {
       Row({ space: 8 }) {
-        Text(this.error).fontColor($r('app.color.danger')).fontSize(14).layoutWeight(1)
-          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('关闭').fontSize(13).backgroundColor(Color.Transparent).fontColor($r('app.color.muted'))
+        Text(this.error)
+          .fontColor($r('app.color.danger'))
+          .fontSize(13)
+          .lineHeight(19)
+          .layoutWeight(1)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button('×', { type: ButtonType.Circle })
+          .width(28)
+          .height(28)
+          .fontSize(16)
+          .backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.danger'))
           .onClick(() => this.error = '')
-      }.width('100%').padding({ left: 10 }).margin({ bottom: 10 })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 6, top: 8, bottom: 8 })
+      .margin({ bottom: 10 })
+      .backgroundColor($r('app.color.danger_bg'))
+      .borderRadius(ARadius.md)
     }
     if (this.recording) {
-      Column({ space: 6 }) {
-        Text('正在录音  ' + Math.floor(this.seconds / 60) + ':' + String(this.seconds % 60).padStart(2, '0'))
-          .fontColor($r('app.color.danger')).fontSize(15).fontWeight(FontWeight.Medium)
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
-          Button('结束并转写').fontSize(14).fontColor(Color.White).backgroundColor($r('app.color.link'))
-            .margin(4).onClick(() => this.stopVoice(true, true))
-          Button('仅保留录音').fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-            .margin(4).onClick(() => this.stopVoice(true, false))
-          Button('丢弃').fontSize(14).fontColor($r('app.color.danger')).backgroundColor(Color.Transparent)
-            .margin(4).onClick(() => this.stopVoice(false, false))
+      Column({ space: 12 }) {
+        Row({ space: 8 }) {
+          Row()
+            .width(10)
+            .height(10)
+            .borderRadius(5)
+            .backgroundColor($r('app.color.danger'))
+          Text('正在录音')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.danger'))
+          Blank()
+          Text(String(Math.floor(this.seconds / 60)).padStart(2, '0') + ':' + String(this.seconds % 60).padStart(2, '0'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          Button('结束并转写', { type: ButtonType.Capsule })
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .height(36)
+            .layoutWeight(1)
+            .fontColor(Color.White)
+            .backgroundColor($r('app.color.accent'))
+            .onClick(() => this.stopVoice(true, true))
+          Button('仅保留', { type: ButtonType.Capsule })
+            .fontSize(13.5)
+            .height(36)
+            .padding({ left: 14, right: 14 })
+            .fontColor($r('app.color.link'))
+            .backgroundColor($r('app.color.tint'))
+            .onClick(() => this.stopVoice(true, false))
+          Button('丢弃', { type: ButtonType.Capsule })
+            .fontSize(13.5)
+            .height(36)
+            .padding({ left: 12, right: 12 })
+            .fontColor($r('app.color.danger'))
+            .backgroundColor($r('app.color.danger_bg'))
+            .onClick(() => this.stopVoice(false, false))
         }.width('100%')
-      }.width('100%').margin({ bottom: 8 })
+      }
+      .width('100%')
+      .padding(14)
+      .margin({ bottom: 10 })
+      .backgroundColor($r('app.color.panel'))
+      .borderRadius(ARadius.lg)
+      .border({ width: 1, color: $r('app.color.danger') })
+      .shadow({ radius: 10, color: $r('app.color.shadow'), offsetY: 2 })
     } else if (this.progress) {
-      Row({ space: 8 }) {
+      Row({ space: 10 }) {
         LoadingProgress().width(18).height(18).color($r('app.color.accent'))
-        Text(this.progress).fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
-        if (this.recognizing) {
-          Button('停止等待').fontSize(14).fontColor($r('app.color.link')).backgroundColor(Color.Transparent)
+        Text(this.progress).fontSize(13.5).fontColor($r('app.color.ink_secondary')).layoutWeight(1)
+        if (this.recognizing && this.progress === this.recognizeLabel) {
+          Button('停止等待', { type: ButtonType.Capsule })
+            .fontSize(12.5)
+            .height(28)
+            .padding({ left: 11, right: 11 })
+            .fontColor($r('app.color.link'))
+            .backgroundColor($r('app.color.panel'))
             .onClick(() => {
-              this.generation++;
+              this.recognizeGeneration++;
               this.recognizing = false;
+              this.recognizeLabel = '';
               this.progress = '';
             })
         }
-      }.width('100%').padding({ left: 10 }).margin({ bottom: 8 })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+      .margin({ bottom: 10 })
+      .backgroundColor($r('app.color.tint'))
+      .borderRadius(ARadius.md)
+      .alignItems(VerticalAlign.Center)
     }
   }
 
   @Builder
   private attachmentRow(file: DraftFile) {
-    Row({ space: 6 }) {
+    Row({ space: 10 }) {
       if (file.mime.startsWith('image/')) {
-        Image(thumbnail(file)).width(46).height(46).objectFit(ImageFit.Cover).borderRadius(9)
+        Image(thumbnail(file))
+          .width(44)
+          .height(44)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(ARadius.sm)
+          .backgroundColor($r('app.color.surface_muted'))
+      } else if (file.mime.startsWith('audio/')) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(18).fontColor([$r('app.color.link')])
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(ARadius.sm)
+        .backgroundColor($r('app.color.tint'))
+      } else {
+        Stack() {
+          Text(fileBadge(file.mime, file.name))
+            .fontSize(10.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.link'))
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(ARadius.sm)
+        .backgroundColor($r('app.color.surface_muted'))
       }
-      Text(file.name).fontColor($r('app.color.ink')).fontSize(13).layoutWeight(1)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+
+      Text(file.name)
+        .fontColor($r('app.color.ink'))
+        .fontSize(13.5)
+        .layoutWeight(1)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+
       if (file.mime.startsWith('image/') || file.mime.startsWith('audio/')) {
-        Button(file.mime.startsWith('audio/') ? '转写' : '识字')
-          .fontColor($r('app.color.link')).fontSize(13).backgroundColor($r('app.color.tint'))
+        Button(file.mime.startsWith('audio/') ? '转写' : '识字', { type: ButtonType.Capsule })
+          .fontColor($r('app.color.link'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .height(28)
+          .padding({ left: 11, right: 11 })
+          .backgroundColor($r('app.color.tint'))
+          .enabled(!this.busy() && !this.recognizing)
           .onClick(() => this.recognize(file))
       }
-      Button('移除').fontSize(13).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+      Button('×', { type: ButtonType.Circle })
+        .width(30)
+        .height(30)
+        .fontSize(17)
+        .fontColor($r('app.color.muted'))
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('移除 ' + file.name)
         .onClick(() => this.removeFile(file))
     }
     .width('100%')
-    .padding({ top: 4, bottom: 4 })
+    .padding({ left: 8, right: 6, top: 6, bottom: 6 })
+    .backgroundColor($r('app.color.paper'))
+    .borderRadius(ARadius.md)
     .enabled(!this.busy())
   }
 
   build() {
     Column() {
       this.header()
-      if (this.dragging || this.localState || this.conflict) {
-        Text(this.dragging ? '松开即可添加文件' : this.conflict ? '原笔记已有更新，请核对草稿' : this.localState)
-          .fontSize(13).fontColor(this.dragging ? $r('app.color.link') :
-            this.conflict || this.loadFailed || this.localState.includes('未保存') ? $r('app.color.danger') : $r('app.color.muted'))
-          .width('100%').padding({ bottom: 8 })
-      }
-      this.statusBar()
+      Divider().color($r('app.color.line'))
       Scroll() {
         Column({ space: 12 }) {
-          Column() {
+          this.statusBar()
+          Column({ space: 10 }) {
             TextArea({ text: this.content, placeholder: '记下此刻的想法…' })
-              .width('100%').constraintSize({ minHeight: 164, maxHeight: 380 })
-              .padding({ left: 0, right: 0, top: 5, bottom: 8 })
-              .fontSize(17).fontColor($r('app.color.ink')).placeholderColor($r('app.color.muted'))
-              .backgroundColor(Color.Transparent).enabled(!this.saving)
+              .width('100%')
+              .constraintSize({ minHeight: 168, maxHeight: 380 })
+              .padding({ left: 2, right: 2, top: 6, bottom: 8 })
+              .fontSize(16)
+              .lineHeight(26)
+              .fontColor($r('app.color.ink'))
+              .placeholderColor($r('app.color.muted'))
+              .caretColor($r('app.color.accent'))
+              .backgroundColor(Color.Transparent)
+              .enabled(!this.saving)
               .onChange((text: string) => {
                 this.content = text;
                 this.dirty = true;
               })
-            ForEach(this.files, (file: DraftFile) => {
-              this.attachmentRow(file)
-            }, (file: DraftFile) => file.key)
-            Divider().color($r('app.color.line')).margin({ top: 8, bottom: 12 })
-            Flex({ wrap: FlexWrap.Wrap }) {
-              this.action('相册', 'image')
-              this.action('拍摄', 'camera')
-              this.action('文件', 'file')
-              this.action('录音', 'voice')
-              this.action('识字', 'ocr')
-            }.width('100%').enabled(!this.busy())
-          }.padding({ left: 14, right: 14, top: 12, bottom: 6 }).width('100%')
-          .backgroundColor($r('app.color.panel')).borderRadius(16)
+
+            if (this.files.length > 0) {
+              Column({ space: 6 }) {
+                ForEach(this.files, (file: DraftFile) => {
+                  this.attachmentRow(file)
+                }, (file: DraftFile) => file.key)
+              }.width('100%')
+            }
+
+            Divider().color($r('app.color.line'))
+
+            Scroll() {
+              Row({ space: 8 }) {
+                this.action($r('sys.symbol.picture'), '相册', 'image')
+                this.action($r('sys.symbol.camera'), '拍摄', 'camera')
+                this.action($r('sys.symbol.paperclip'), '文件', 'file')
+                this.action($r('sys.symbol.mic'), '录音', 'voice')
+                this.action($r('sys.symbol.character_viewfinder'), '识字', 'ocr')
+              }.padding({ top: 2, bottom: 2 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .edgeEffect(AScroll.edge, AScroll.nested)
+            .width('100%')
+            .enabled(!this.busy())
+          }
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .width('100%')
+          .backgroundColor($r('app.color.panel'))
+          .borderRadius(ARadius.lg)
+          .border({
+            width: this.dragging ? 1.5 : 0.8,
+            color: this.dragging ? $r('app.color.accent') : $r('app.color.line')
+          })
+          .shadow({ radius: 6, color: $r('app.color.shadow'), offsetY: 1.5 })
+
           Metadata({
             memoId: this.memo?.memoId || '',
             selectedTags: $tags,
@@ -625,11 +853,21 @@ export struct Editor {
             dirty: $dirty,
             creatingCategory: $creatingCategory
           }).enabled(!this.saving)
-        }.width('100%').padding({ bottom: 24 })
-      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off).enabled(!this.loadFailed)
-    }.padding({ left: 14, right: 14 })
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 720 })
+        .padding({ left: 14, right: 14, top: 12, bottom: 32 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(AScroll.edge, AScroll.page)
+      .enabled(!this.loadFailed)
+    }
     .backgroundColor($r('app.color.paper'))
-    .width('100%').height('100%')
+    .width('100%')
+    .height('100%')
     .allowDrop(droppable)
     .onDragEnter(() => { this.dragging = true; })
     .onDragLeave(() => { this.dragging = false; })

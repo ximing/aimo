@@ -1,21 +1,25 @@
 import { common } from '@kit.AbilityKit'
 import { media } from '@kit.MediaKit'
-import { rcp } from '@kit.RemoteCommunicationKit'
 import { picker, fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import { Attachment } from '../core/Models'
 import { mediaUrl } from '../core/Protocol'
 import { briefSize } from '../core/Feed'
-import { api } from '../core/Api'
+import { api, RequestCanceled } from '../core/Api'
+import { audioPlayer } from '../core/AudioPlayer'
+import { ARadius, ASize, formatClock } from '../design/Tokens'
 
 @Component
 struct Recording {
   url: string = ''
+  filename: string = ''
+  onErrorRefresh: () => void = () => {}
   private player?: media.AVPlayer
   private disposed: boolean = false
   @State private state: string = 'idle'
   @State private time: number = 0
   @State private length: number = 0
+  @StorageProp('appBackground') @Watch('onAppBackground') private backgroundAt: number = 0
 
   aboutToAppear(): void { this.prepare() }
 
@@ -24,15 +28,28 @@ struct Recording {
     this.player?.release().catch(() => {})
   }
 
+  private onAppBackground(): void {
+    if (this.state === 'playing') {
+      this.player?.pause().catch(() => {})
+    }
+  }
+
   private async prepare(): Promise<void> {
     try {
+      if (typeof canIUse === 'function' && !canIUse('SystemCapability.Multimedia.Media.AVPlayer')) {
+        throw new Error('设备不支持音频播放')
+      }
       const player = await media.createAVPlayer()
       if (this.disposed) {
         await player.release()
         return
       }
       this.player = player
-      player.on('error', () => { this.state = 'error' })
+      player.on('error', () => {
+        if (this.disposed) return
+        this.state = 'error'
+        this.onErrorRefresh()
+      })
       player.on('timeUpdate', (value: number) => { this.time = Math.max(0, value) })
       player.on('stateChange', (state: media.AVPlayerState) => {
         if (this.disposed) return
@@ -58,26 +75,68 @@ struct Recording {
 
   build() {
     Column({ space: 18 }) {
-      Image($r('app.media.ic_mic')).width(58).height(58)
-      if (this.state === 'error') {
-        Text('无法播放，请重新打开或保存文件').fontColor(Color.White)
-      } else {
-        Text(Math.floor(this.time / 1000) + ' 秒 / ' + Math.max(0, Math.round(this.length / 1000)) + ' 秒')
-          .fontColor(Color.White)
-        Slider({ value: this.time, min: 0, max: Math.max(this.length, 1) })
-          .onChange((value: number, mode: SliderChangeMode) => {
-            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.player?.seek(value)
-          }).selectedColor($r('app.color.accent'))
-        Button(this.state === 'playing' ? '暂停' : '播放').backgroundColor($r('app.color.accent'))
-          .onClick(() => this.toggle())
+      Stack() {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(28).fontColor([Color.White])
       }
-    }.padding(24).width('100%').constraintSize({ maxWidth: 472 })
+      .width(68)
+      .height(68)
+      .borderRadius(34)
+      .backgroundColor('#24FFFFFF')
+
+      if (this.filename) {
+        Text(this.filename)
+          .fontSize(14)
+          .fontColor('#CCFFFFFF')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+
+      if (this.state === 'error') {
+        Text('无法播放，请重新打开或保存文件').fontSize(14).fontColor('#FCA5A5')
+      } else {
+        Column({ space: 6 }) {
+          Slider({ value: this.time, min: 0, max: Math.max(this.length, 1) })
+            .trackColor('#38FFFFFF')
+            .selectedColor($r('app.color.accent'))
+            .blockColor(Color.White)
+            .onChange((value: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.player?.seek(value)
+            })
+          Row() {
+            Text(formatClock(this.time)).fontSize(12).fontColor('#B3FFFFFF')
+            Blank()
+            Text(formatClock(this.length)).fontSize(12).fontColor('#B3FFFFFF')
+          }.width('100%').padding({ left: 4, right: 4 })
+        }.width('100%')
+
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(this.state === 'playing' ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+            .fontSize(20)
+            .fontColor([Color.White])
+        }
+        .width(56)
+        .height(56)
+        .padding(0)
+        .backgroundColor($r('app.color.accent'))
+        .accessibilityText(this.state === 'playing' ? '暂停' : '播放')
+        .onClick(() => this.toggle())
+      }
+    }
+    .padding(24)
+    .width('88%')
+    .constraintSize({ maxWidth: 420 })
+    .backgroundColor('#1A2024')
+    .borderRadius(ARadius.xl)
+    .border({ width: 0.8, color: '#24FFFFFF' })
   }
 }
 
 @Component
 struct Photo {
-  url: string = ''
+  @Prop url: string = ''
+  @Prop @Watch('onActiveChange') active: boolean = true
+  onSwipeLock: (locked: boolean) => void = () => {}
+  onErrorRefresh: () => void = () => {}
   @State private zoom: number = 1
   @State private x: number = 0
   @State private y: number = 0
@@ -86,22 +145,53 @@ struct Photo {
   private lastY: number = 0
   private areaWidth: number = 0
   private areaHeight: number = 0
-  @State private failed: boolean = false
+  private imgWidth: number = 0
+  private imgHeight: number = 0
 
-  private clamp(value: number, size: number): number {
-    const limit = (this.zoom - 1) * size / 2
-    return Math.max(-limit, Math.min(limit, value))
+  private onActiveChange(): void {
+    if (!this.active && (this.zoom !== 1 || this.x !== 0 || this.y !== 0)) {
+      this.zoom = 1
+      this.x = 0
+      this.y = 0
+    }
+  }
+
+  private fittedWidth(): number {
+    if (this.areaWidth <= 0 || this.areaHeight <= 0) return 0
+    if (this.imgWidth <= 0 || this.imgHeight <= 0) return this.areaWidth
+    const imgRatio = this.imgWidth / this.imgHeight
+    const areaRatio = this.areaWidth / this.areaHeight
+    return imgRatio >= areaRatio ? this.areaWidth : this.areaHeight * imgRatio
+  }
+
+  private fittedHeight(): number {
+    if (this.areaWidth <= 0 || this.areaHeight <= 0) return 0
+    if (this.imgWidth <= 0 || this.imgHeight <= 0) return this.areaHeight
+    const imgRatio = this.imgWidth / this.imgHeight
+    const areaRatio = this.areaWidth / this.areaHeight
+    return imgRatio >= areaRatio ? this.areaWidth / imgRatio : this.areaHeight
+  }
+
+  private clamp(value: number, fittedSize: number, areaSize: number): number {
+    const maxOffset = Math.max(0, (fittedSize * this.zoom - areaSize) / 2)
+    return Math.max(-maxOffset, Math.min(maxOffset, value))
   }
 
   build() {
     Stack() {
-      if (this.failed) {
-        Text('无法显示原图，请重新打开或保存文件').fontColor(Color.White)
-      } else {
-        Image(this.url).width('100%').height('100%').objectFit(ImageFit.Contain)
-          .scale({ x: this.zoom, y: this.zoom }).translate({ x: this.x, y: this.y })
-          .onError(() => this.failed = true)
-      }
+      Image(this.url)
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Contain)
+        .scale({ x: this.zoom, y: this.zoom })
+        .translate({ x: this.x, y: this.y })
+        .onComplete((event) => {
+          if (event && event.width > 0 && event.height > 0) {
+            this.imgWidth = event.width
+            this.imgHeight = event.height
+          }
+        })
+        .onError(() => { this.onErrorRefresh() })
     }.width('100%').height('100%').clip(true)
     .onAreaChange((before: Area, now: Area) => {
       this.areaWidth = Number(now.width)
@@ -109,22 +199,41 @@ struct Photo {
     })
     .gesture(GestureGroup(GestureMode.Exclusive,
       TapGesture({ count: 2 }).onAction(() => {
-        this.zoom = this.zoom === 1 ? 2 : 1
-        this.x = this.y = 0
+        const nextZoom = this.zoom > 1 ? 1 : 2
+        this.onSwipeLock(nextZoom > 1)
+        this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+          this.zoom = nextZoom
+          this.x = 0
+          this.y = 0
+        })
       }),
-      PinchGesture().onActionStart(() => { this.startZoom = this.zoom })
+      PinchGesture({ fingers: 2, distance: 1 })
+        .onActionStart(() => { this.startZoom = this.zoom })
         .onActionUpdate((event: GestureEvent) => {
           this.zoom = Math.min(5, Math.max(1, this.startZoom * event.scale))
-          this.x = this.clamp(this.x, this.areaWidth)
-          this.y = this.clamp(this.y, this.areaHeight)
+          this.x = this.clamp(this.x, this.fittedWidth(), this.areaWidth)
+          this.y = this.clamp(this.y, this.fittedHeight(), this.areaHeight)
+          this.onSwipeLock(this.zoom > 1)
+        })
+        .onActionEnd(() => {
+          if (this.zoom <= 1.02) {
+            this.zoom = 1
+            this.x = 0
+            this.y = 0
+          }
+          this.onSwipeLock(this.zoom > 1)
         }),
-      PanGesture().onActionStart(() => {
-        this.lastX = this.x
-        this.lastY = this.y
-      }).onActionUpdate((event: GestureEvent) => {
-        this.x = this.clamp(this.lastX + event.offsetX, this.areaWidth)
-        this.y = this.clamp(this.lastY + event.offsetY, this.areaHeight)
-      })
+      PanGesture({ fingers: 1, distance: this.zoom > 1 ? 3 : 50 })
+        .onActionStart(() => {
+          if (this.zoom <= 1) return
+          this.lastX = this.x
+          this.lastY = this.y
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          if (this.zoom <= 1) return
+          this.x = this.clamp(this.lastX + event.offsetX, this.fittedWidth(), this.areaWidth)
+          this.y = this.clamp(this.lastY + event.offsetY, this.fittedHeight(), this.areaHeight)
+        })
     ))
   }
 }
@@ -140,118 +249,334 @@ export struct Viewer {
   onClose: () => void = () => {}
   controller: ViewerController = new ViewerController()
   @State private index: number = 0
-  @State private url: string = ''
-  @State private failed: boolean = false
+  @State private urls: string[] = []
+  @State private failed: boolean[] = []
+  @State private loading: boolean[] = []
+  @State private swipeDisabled: boolean = false
   @State private saving: boolean = false
+  @StorageProp('appBackground') @Watch('onAppBackground') private backgroundAt: number = 0
+  private readonly swiper: SwiperController = new SwiperController()
   private readonly video: VideoController = new VideoController()
+  private refreshed: Set<number> = new Set()
+  private refreshing: Set<number> = new Set()
   private full: boolean = false
-  private version: number = 0
   private active: boolean = true
+  private picking: boolean = false
+  private cancelDownload?: () => void = undefined
 
   aboutToAppear(): void {
+    audioPlayer.pause()
+    this.index = Math.max(0, Math.min(this.initial, Math.max(0, this.files.length - 1)))
+    this.urls = this.files.map((f: Attachment) => mediaUrl(f.url))
+    this.failed = this.urls.map((u: string) => !u)
+    this.loading = this.files.map(() => false)
     this.controller.back = () => {
       if (this.full) this.video.exitFullscreen()
       else this.onClose()
     }
-    this.open(this.initial)
+    if (this.files.length > 0 && !this.urls[this.index]) {
+      this.refreshUrl(this.index)
+    }
   }
 
   aboutToDisappear(): void {
     this.active = false
-    this.version++
+    this.cancelDownload?.()
+    this.cancelDownload = undefined
     this.controller.back = () => {}
   }
 
-  private async open(index: number): Promise<void> {
-    const version = ++this.version
-    this.index = index
-    this.url = ''
-    this.failed = false
-    const file = this.files[index]
-    // Signed media URLs in old list rows can expire while reading another note.
-    let url = file.url
+  private onAppBackground(): void {
+    const current = this.files[this.index]
+    if (current && current.type.startsWith('video/')) {
+      this.video.pause()
+    }
+  }
+
+  private currentUrl(): string {
+    return this.urls[this.index] || ''
+  }
+
+  private async refreshUrl(idx: number, force: boolean = false): Promise<void> {
+    if (idx < 0 || idx >= this.files.length) return
+    if (!force && this.refreshed.has(idx)) {
+      this.failed[idx] = true
+      return
+    }
+    if (this.refreshing.has(idx)) return
+    this.refreshed.add(idx)
+    this.refreshing.add(idx)
+    this.loading[idx] = true
+    this.failed[idx] = false
+    const previous = this.urls[idx] || ''
     try {
+      const file = this.files[idx]
       const current = await api.get<Attachment>('/attachments/' + encodeURIComponent(file.attachmentId))
-      if (current?.url) url = current.url
-    } catch (_) {}
-    if (version !== this.version) return
-    this.url = mediaUrl(url)
-    this.failed = !this.url
+      if (!this.active) return
+      const next = current?.url ? mediaUrl(current.url) : ''
+      if (next && (force || next !== previous)) {
+        this.urls[idx] = next
+        this.failed[idx] = false
+      } else if (force && previous) {
+        this.failed[idx] = false
+      } else {
+        this.failed[idx] = true
+      }
+    } catch (_) {
+      if (this.active) this.failed[idx] = true
+    } finally {
+      this.refreshing.delete(idx)
+      if (this.active) this.loading[idx] = false
+    }
+  }
+
+  private retry(idx: number): void {
+    this.refreshed.delete(idx)
+    this.refreshUrl(idx, true)
   }
 
   private async save(): Promise<void> {
-    if (this.saving || !this.url) return
-    this.saving = true
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
-    const cache = context.cacheDir + '/aimo-view-' + util.generateRandomUUID()
+    if (this.saving || this.picking) return
+    const url = this.currentUrl()
+    if (!url) return
     const file = this.files[this.index]
-    let session: rcp.Session | undefined = undefined
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.picking = true
+    let targetUri = ''
     try {
-      session = rcp.createSession()
-      const dest: rcp.DownloadToFile = { kind: 'file', file: cache }
-      const response = await session.get(this.url, dest)
-      if (!this.active) return
-      if (response.statusCode !== 200) throw new Error()
       const uris = await new picker.DocumentViewPicker(context).save({
         newFileNames: [file.filename.replace(/[\\/]/g, '_')]
       })
       if (!uris.length || !this.active) return
-      const output = await fs.open(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
+      targetUri = uris[0]
+    } catch (_) {
+      return
+    } finally {
+      this.picking = false
+    }
+
+    this.saving = true
+    const cache = context.cacheDir + '/aimo-view-' + util.generateRandomUUID()
+    try {
+      const dl = api.download(url, cache, 180000)
+      this.cancelDownload = () => dl.cancel()
+      const statusCode = await dl.promise
+      if (!this.active) return
+      if (statusCode !== 200) throw new Error()
+      const output = await fs.open(targetUri, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
       try {
         await fs.copyFile(cache, output.fd)
       } finally {
         await fs.close(output)
       }
-      this.getUIContext().getPromptAction().showToast({ message: '已保存' })
-    } catch (_) {
-      try {
-        if (this.active) this.getUIContext().getPromptAction().showToast({ message: '未能保存附件' })
-      } catch (_) {}
+      if (this.active) {
+        this.getUIContext().getPromptAction().showToast({ message: '已保存' })
+      }
+    } catch (err) {
+      if (!(err instanceof RequestCanceled)) {
+        try {
+          if (this.active) this.getUIContext().getPromptAction().showToast({ message: '未能保存附件' })
+        } catch (_) {}
+      }
     } finally {
+      this.cancelDownload = undefined
       this.saving = false
-      session?.close()
       try { await fs.unlink(cache) } catch (_) {}
     }
   }
 
   @Builder
-  displayFile(item: Attachment) {
-    if (this.failed) {
-      Button('重新加载').onClick(() => this.open(this.index))
-    } else if (!this.url) {
-      LoadingProgress().color(Color.White).width(34).height(34)
+  displayFile(item: Attachment, idx: number) {
+    if (this.failed[idx]) {
+      Column({ space: 12 }) {
+        Text('加载附件失败').fontSize(15).fontColor('#CCFFFFFF')
+        Button('重新加载', { type: ButtonType.Capsule })
+          .fontSize(13.5)
+          .height(36)
+          .padding({ left: 18, right: 18 })
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .onClick(() => this.retry(idx))
+      }
+    } else if (this.loading[idx] || !this.urls[idx]) {
+      Column({ space: 10 }) {
+        LoadingProgress().color(Color.White).width(30).height(30)
+        Text('正在加载…').fontSize(12.5).fontColor('#99FFFFFF')
+      }
     } else if (item.type.startsWith('image/')) {
-      Photo({ url: this.url })
+      Photo({
+        url: this.urls[idx],
+        active: idx === this.index,
+        onSwipeLock: (locked: boolean) => {
+          if (idx === this.index) this.swipeDisabled = locked
+        },
+        onErrorRefresh: () => { this.refreshUrl(idx) }
+      })
     } else if (item.type.startsWith('video/')) {
-      Video({ src: this.url, controller: this.video }).autoPlay(true).controls(true)
-        .width('100%').height('100%').objectFit(ImageFit.Contain)
-        .onFullscreenChange((event) => { this.full = event.fullscreen })
-        .onError(() => { this.failed = true })
+      if (idx === this.index) {
+        Video({ src: this.urls[idx], controller: this.video })
+          .autoPlay(true)
+          .controls(true)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+          .onFullscreenChange((event) => { this.full = event.fullscreen })
+          .onError(() => { this.refreshUrl(idx) })
+      } else {
+        Column({ space: 12 }) {
+          Stack() {
+            SymbolGlyph($r('sys.symbol.play_fill')).fontSize(26).fontColor([Color.White])
+          }
+          .width(64)
+          .height(64)
+          .borderRadius(32)
+          .backgroundColor('#24FFFFFF')
+          Text(item.filename)
+            .fontSize(14)
+            .fontColor('#CCFFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.padding(24)
+      }
     } else if (item.type.startsWith('audio/')) {
-      Recording({ url: this.url })
+      if (idx === this.index) {
+        Recording({
+          url: this.urls[idx],
+          filename: item.filename,
+          onErrorRefresh: () => { this.refreshUrl(idx) }
+        })
+      } else {
+        Column({ space: 12 }) {
+          Stack() {
+            SymbolGlyph($r('sys.symbol.mic')).fontSize(26).fontColor([Color.White])
+          }
+          .width(64)
+          .height(64)
+          .borderRadius(32)
+          .backgroundColor('#24FFFFFF')
+          Text(item.filename)
+            .fontSize(14)
+            .fontColor('#CCFFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.padding(24)
+      }
     } else {
-      Text(item.filename + '\n' + briefSize(item.size)).textAlign(TextAlign.Center).padding(18).fontColor(Color.White)
+      Column({ space: 8 }) {
+        Text(item.filename)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .textAlign(TextAlign.Center)
+        Text(briefSize(item.size))
+          .fontSize(13)
+          .fontColor('#99FFFFFF')
+      }
+      .padding(24)
+      .width('82%')
+      .constraintSize({ maxWidth: 360 })
+      .backgroundColor('#1A2024')
+      .borderRadius(ARadius.xl)
     }
   }
 
   build() {
     Column() {
       Row() {
-        Button('关闭').fontColor(Color.White).backgroundColor(Color.Transparent).onClick(this.onClose)
-        Text((this.index + 1) + ' / ' + this.files.length).fontColor(Color.White).layoutWeight(1).textAlign(TextAlign.Center)
-        Button(this.saving ? '保存中' : '保存').fontColor(Color.White).backgroundColor(Color.Transparent)
-          .enabled(this.url.length > 0 && !this.saving).onClick(() => this.save())
-      }.width('100%').height(54)
-      Stack() {
-        this.displayFile(this.files[this.index])
-      }.width('100%').layoutWeight(1)
-      Row() {
-        Button('上一项').backgroundColor('#30423D').enabled(this.index > 0 && !this.saving)
-          .onClick(() => this.open(this.index - 1))
+        Button('关闭', { type: ButtonType.Capsule })
+          .fontSize(14)
+          .height(34)
+          .padding({ left: 14, right: 14 })
+          .fontColor(Color.White)
+          .backgroundColor('#22FFFFFF')
+          .onClick(this.onClose)
         Blank()
-        Button('下一项').backgroundColor('#30423D').enabled(this.index < this.files.length - 1 && !this.saving)
-          .onClick(() => this.open(this.index + 1))
-      }.padding(14).width('100%').visibility(this.files.length > 1 ? Visibility.Visible : Visibility.None)
-    }.width('100%').height('100%').backgroundColor('#0B1110')
+        Text((this.index + 1) + ' / ' + this.files.length)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#E6FFFFFF')
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .backgroundColor('#1EFFFFFF')
+          .borderRadius(ARadius.pill)
+        Blank()
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 5 }) {
+            if (this.saving) {
+              LoadingProgress().width(14).height(14).color(Color.White)
+            }
+            Text(this.saving ? '取消' : '保存')
+              .fontSize(14)
+              .fontColor(Color.White)
+          }
+        }
+        .height(34)
+        .padding({ left: 14, right: 14 })
+        .backgroundColor('#22FFFFFF')
+        .enabled(this.saving || (this.currentUrl().length > 0 && !this.failed[this.index]))
+        .onClick(() => {
+          if (this.saving) {
+            this.cancelDownload?.()
+          } else {
+            this.save()
+          }
+        })
+      }
+      .width('100%')
+      .height(ASize.header)
+      .padding({ left: 14, right: 14 })
+      .alignItems(VerticalAlign.Center)
+
+      Swiper(this.swiper) {
+        ForEach(this.files, (item: Attachment, idx: number) => {
+          Stack() {
+            this.displayFile(item, idx)
+          }.width('100%').height('100%')
+        }, (item: Attachment, idx: number) => (item.attachmentId || String(idx)) + '-' + idx)
+      }
+      .index(this.index)
+      .loop(false)
+      .indicator(false)
+      .cachedCount(1)
+      .disableSwipe(this.swipeDisabled || this.saving)
+      .width('100%')
+      .layoutWeight(1)
+      .onChange((idx: number) => {
+        this.index = idx
+        this.full = false
+        this.swipeDisabled = false
+        if (!this.urls[idx] && !this.failed[idx] && !this.loading[idx]) {
+          this.refreshUrl(idx)
+        }
+      })
+
+      Row() {
+        Button('‹  上一项', { type: ButtonType.Capsule })
+          .fontSize(13.5)
+          .height(38)
+          .padding({ left: 16, right: 16 })
+          .fontColor(Color.White)
+          .backgroundColor('#24FFFFFF')
+          .enabled(this.index > 0 && !this.saving)
+          .onClick(() => {
+            this.swipeDisabled = false
+            this.swiper.showPrevious()
+          })
+        Blank()
+        Button('下一项  ›', { type: ButtonType.Capsule })
+          .fontSize(13.5)
+          .height(38)
+          .padding({ left: 16, right: 16 })
+          .fontColor(Color.White)
+          .backgroundColor('#24FFFFFF')
+          .enabled(this.index < this.files.length - 1 && !this.saving)
+          .onClick(() => {
+            this.swipeDisabled = false
+            this.swiper.showNext()
+          })
+      }
+      .padding({ left: 16, right: 16, top: 10, bottom: 16 })
+      .width('100%')
+      .visibility(this.files.length > 1 ? Visibility.Visible : Visibility.None)
+    }.width('100%').height('100%').backgroundColor('#0A0D0E')
   }
 }

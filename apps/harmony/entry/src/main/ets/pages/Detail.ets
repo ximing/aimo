@@ -4,13 +4,23 @@ import { uniformTypeDescriptor } from '@kit.ArkData'
 import { api, Unreachable } from '../core/Api'
 import { offline } from '../core/Offline'
 import { Memo, MemoPage, Category, Attachment, Tag } from '../core/Models'
-import { errorText, mediaUrl } from '../core/Protocol'
-import { appendPage, briefSize, canLoad, stamp } from '../core/Feed'
+import { errorText } from '../core/Protocol'
+import { appendPage, canLoad, stamp } from '../core/Feed'
+import { AttachmentView } from '../components/AttachmentView'
+import { DetailSkeleton, SkeletonBar } from '../design/Skeleton'
+import { EmptyState, IconBtn } from '../design/UiKit'
+import { ARadius, ASize, AType, extractHost } from '../design/Tokens'
+import { AScroll } from '../design/Scrolling'
+
+class LinksController {
+  loadMore: () => void = () => {}
+}
 
 @Component
 struct Links {
   memoId: string = ''
   kind: string = 'related'
+  controller: LinksController = new LinksController()
   onOpen: (id: string) => void = () => {}
   @State private rows: Memo[] = []
   @State private failed: boolean = false
@@ -19,8 +29,18 @@ struct Links {
   private page: number = 0
   private closed: boolean = false
 
-  aboutToAppear(): void { this.load() }
-  aboutToDisappear(): void { this.closed = true }
+  aboutToAppear(): void {
+    this.controller.loadMore = () => {
+      if (this.more && !this.loading && !this.failed) {
+        this.load()
+      }
+    }
+    this.load()
+  }
+  aboutToDisappear(): void {
+    this.closed = true
+    this.controller.loadMore = () => {}
+  }
 
   private async load(): Promise<void> {
     if (this.loading) return
@@ -34,38 +54,96 @@ struct Links {
       this.page++
       this.more = canLoad(page, this.page)
     } catch (_) {
-      this.failed = true
+      if (!this.closed) this.failed = true
     } finally {
-      this.loading = false
+      if (!this.closed) this.loading = false
     }
   }
 
   build() {
     if (this.rows.length || this.loading || this.failed) {
       Column({ space: 10 }) {
-        Divider().color($r('app.color.line')).margin({ bottom: 10 })
-        Text(this.kind === 'backlinks' ? '引用这条笔记' : '相关笔记')
-          .fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Divider().color($r('app.color.line')).margin({ top: 6, bottom: 4 })
+        Row({ space: 6 }) {
+          Text(this.kind === 'backlinks' ? '引用这条笔记' : '语义相关')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+          if (this.rows.length > 0) {
+            Text(String(this.rows.length))
+              .fontSize(11.5)
+              .fontColor($r('app.color.muted'))
+              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+              .backgroundColor($r('app.color.surface_muted'))
+              .borderRadius(ARadius.pill)
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        if (this.loading && !this.rows.length) {
+          Column({ space: 8 }) {
+            Column({ space: 8 }) {
+              SkeletonBar({ barWidth: '88%', barHeight: 13, radius: 6 })
+              SkeletonBar({ barWidth: '52%', barHeight: 11, radius: 5 })
+            }
+            .width('100%').padding(14).borderRadius(ARadius.md)
+            .backgroundColor($r('app.color.surface_muted')).alignItems(HorizontalAlign.Start)
+          }.width('100%')
+        }
+
         ForEach(this.rows, (item: Memo) => {
-          Column({ space: 6 }) {
-            Text(item.content).fontSize(15).lineHeight(23).fontColor($r('app.color.ink')).maxLines(3)
+          Column({ space: 7 }) {
+            Text(item.content)
+              .fontSize(14.5)
+              .lineHeight(22)
+              .fontColor($r('app.color.ink'))
+              .maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Row({ space: 10 }) {
-              Text(stamp(item.createdAt)).fontSize(12).fontColor($r('app.color.muted'))
+              .width('100%')
+            Row({ space: 8 }) {
+              Text(stamp(item.createdAt)).fontSize(11.5).fontColor($r('app.color.muted'))
+              Blank()
               if (item.relevanceScore !== undefined) {
                 Text('相关度 ' + Math.round(item.relevanceScore * 100) + '%')
-                  .fontColor($r('app.color.link')).fontSize(12)
+                  .fontColor($r('app.color.link'))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .backgroundColor($r('app.color.tint'))
+                  .borderRadius(ARadius.pill)
               }
+            }.width('100%').alignItems(VerticalAlign.Center)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+          .padding(14)
+          .borderRadius(ARadius.md)
+          .backgroundColor($r('app.color.paper'))
+          .border({ width: 0.8, color: $r('app.color.line') })
+          .stateStyles({
+            pressed: {
+              .backgroundColor($r('app.color.surface_muted'))
             }
-          }.alignItems(HorizontalAlign.Start).width('100%').padding(14).borderRadius(12)
-          .backgroundColor($r('app.color.paper')).onClick(() => this.onOpen(item.memoId))
+          })
+          .onClick(() => this.onOpen(item.memoId))
         }, (item: Memo) => item.memoId)
-        if (this.more) {
-          Button(this.loading ? '加载中…' : this.failed ? '加载失败，重试' : '查看更多')
-            .fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-            .enabled(!this.loading).onClick(() => this.load())
+
+        if (this.more && !(!this.rows.length && this.loading)) {
+          if (this.loading) {
+            Row({ space: 8 }) {
+              LoadingProgress().width(16).height(16).color($r('app.color.accent'))
+              Text('加载更多…').fontSize(12.5).fontColor($r('app.color.muted'))
+            }.padding({ top: 4, bottom: 4 })
+          } else {
+            Button(this.failed ? '加载失败，点此重试' : '查看更多', { type: ButtonType.Capsule })
+              .fontSize(13)
+              .height(32)
+              .padding({ left: 14, right: 14 })
+              .fontColor(this.failed ? $r('app.color.danger') : $r('app.color.link'))
+              .backgroundColor(this.failed ? $r('app.color.danger_bg') : $r('app.color.tint'))
+              .onClick(() => this.load())
+          }
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 12 })
+      }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 8 })
     }
   }
 }
@@ -82,8 +160,13 @@ export struct Detail {
   @State private local: boolean = false
   @State private error: string = ''
   private closed: boolean = false
+  private readonly relatedLinks: LinksController = new LinksController()
 
-  aboutToAppear(): void { this.load() }
+  aboutToAppear(): void {
+    const cached = offline.cached(this.memoId)
+    if (cached) this.memo = cached
+    this.load()
+  }
   aboutToDisappear(): void { this.closed = true }
 
   private async load(): Promise<void> {
@@ -97,10 +180,10 @@ export struct Detail {
     } catch (err) {
       if (this.closed) return
       if (err instanceof Unreachable) {
-        this.memo = offline.cached(this.memoId)
+        this.memo = this.memo || offline.cached(this.memoId)
         this.local = !!this.memo
         this.error = '本机没有这条笔记的缓存，请联网后重试'
-      } else {
+      } else if (!this.memo) {
         this.error = errorText(err as Error)
       }
     }
@@ -149,27 +232,8 @@ export struct Detail {
       MenuItem({ content: '引用' }).onClick(() => this.action('quote'))
       MenuItem({ content: '复制正文' }).onClick(() => this.action('copy'))
       MenuItem({ content: '修改分类' }).onClick(() => this.action('category'))
+      MenuItem({ content: this.memo?.isPublic ? '设为私密' : '设为公开' }).onClick(() => this.action('visibility'))
       MenuItem({ content: '删除' }).contentFontColor($r('app.color.danger')).onClick(() => this.action('delete'))
-    }
-  }
-
-  @Builder
-  attachment(file: Attachment, index: number) {
-    if (file.type.startsWith('image/')) {
-      Image(mediaUrl(file.url)).objectFit(ImageFit.Contain).width('100%').autoResize(true)
-        .constraintSize({ minHeight: 120, maxHeight: 360 }).backgroundColor($r('app.color.paper'))
-        .borderRadius(12).accessibilityText(file.filename).onClick(() => this.onMedia(this.memo?.attachments || [], index))
-    } else {
-      Row({ space: 12 }) {
-        Text(file.type.startsWith('audio/') ? '▷ 录音' : file.type.startsWith('video/') ? '▷ 视频' : '附件')
-          .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.link'))
-        Column({ space: 5 }) {
-          Text(file.filename).maxLines(1).fontSize(14).fontColor($r('app.color.ink'))
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(briefSize(file.size)).fontSize(12).fontColor($r('app.color.muted'))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }.padding(14).width('100%').backgroundColor($r('app.color.tint')).borderRadius(12)
-      .onClick(() => this.onMedia(this.memo?.attachments || [], index))
     }
   }
 
@@ -178,76 +242,229 @@ export struct Detail {
     Scroll() {
       Column({ space: 16 }) {
         Row({ space: 8 }) {
-          Text(stamp(note.createdAt)).fontColor($r('app.color.muted')).fontSize(13)
+          Text(stamp(note.createdAt))
+            .fontColor($r('app.color.muted'))
+            .fontSize(AType.control)
           Blank()
-          Text(note.isPublic ? '公开' : '私有').fontSize(12).fontColor($r('app.color.muted'))
-        }.width('100%')
+          Text(note.isPublic ? '公开' : '私有')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(note.isPublic ? $r('app.color.link') : $r('app.color.muted'))
+            .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+            .backgroundColor(note.isPublic ? $r('app.color.tint') : $r('app.color.surface_muted'))
+            .borderRadius(ARadius.pill)
+        }.width('100%').alignItems(VerticalAlign.Center)
+
         if (note.tags?.length || note.categoryId) {
-          Flex({ wrap: FlexWrap.Wrap }) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             if (note.categoryId) {
-              Text(this.category(note.categoryId)).fontSize(13).fontColor($r('app.color.ink'))
-                .margin({ right: 10, bottom: 4 }).onClick(() => this.action('category'))
+              Text(this.category(note.categoryId))
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.category_fg'))
+                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .backgroundColor($r('app.color.category_bg'))
+                .borderRadius(ARadius.sm)
+                .margin({ right: 8, bottom: 6 })
+                .onClick(() => this.action('category'))
             }
             ForEach(note.tags || [], (tag: Tag) => {
-              Text('#' + tag.name).fontSize(13).fontColor($r('app.color.link')).margin({ right: 10, bottom: 4 })
+              Text('#' + tag.name)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.link'))
+                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .backgroundColor($r('app.color.tint'))
+                .borderRadius(ARadius.sm)
+                .margin({ right: 8, bottom: 6 })
             }, (tag: Tag) => tag.tagId)
-          }
+          }.width('100%')
         }
-        Text(note.content).fontSize(18).lineHeight(31).fontColor($r('app.color.ink'))
-          .copyOption(CopyOptions.LocalDevice).enableDataDetector(true)
-        ForEach(note.attachments || [], (file: Attachment, index: number) => {
-          this.attachment(file, index)
-        }, (file: Attachment) => file.attachmentId)
+
+        Text(note.content)
+          .fontSize(16.5)
+          .lineHeight(28.5)
+          .fontColor($r('app.color.ink'))
+          .copyOption(CopyOptions.LocalDevice)
+          .enableDataDetector(true)
+          .width('100%')
+
+        if (note.attachments?.length) {
+          AttachmentView({
+            files: note.attachments,
+            compact: false,
+            onSelect: (items: Attachment[], index: number) => this.onMedia(items, index)
+          })
+        }
+
         if (note.source) {
-          Text('来源  ↗   ' + note.source).fontColor($r('app.color.link')).fontSize(14)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.source(note.source!.trim()))
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text(extractHost(note.source))
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.link'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(note.source.trim())
+                .fontSize(11.5)
+                .fontColor($r('app.color.muted'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            SymbolGlyph($r('sys.symbol.arrow_up_right')).fontSize(15).fontColor([$r('app.color.link')])
+          }
+          .width('100%')
+          .padding({ left: 13, right: 13, top: 10, bottom: 10 })
+          .backgroundColor($r('app.color.paper'))
+          .borderRadius(ARadius.md)
+          .border({ width: 0.8, color: $r('app.color.line') })
+          .onClick(() => this.source(note.source!.trim()))
         }
+
         if (note.updatedAt !== note.createdAt) {
-          Text('编辑于 ' + stamp(note.updatedAt)).fontSize(12).fontColor($r('app.color.muted'))
+          Text('最后编辑于 ' + stamp(note.updatedAt))
+            .fontSize(12)
+            .fontColor($r('app.color.muted'))
         }
-        ForEach(note.relations || [], (linked: Memo) => {
-          Text('↳  ' + linked.content).fontSize(15).lineHeight(23).fontColor($r('app.color.ink')).width('100%')
-            .padding(14).borderRadius(12).backgroundColor($r('app.color.tint'))
-            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.onOpen(linked.memoId))
-        }, (linked: Memo) => linked.memoId)
+
+        if (note.relations?.length) {
+          Column({ space: 8 }) {
+            Text('引用笔记')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.muted'))
+            ForEach(note.relations, (linked: Memo) => {
+              Row({ space: 10 }) {
+                Row()
+                  .width(3)
+                  .height(34)
+                  .borderRadius(2)
+                  .backgroundColor($r('app.color.accent'))
+                Text(linked.content)
+                  .fontSize(14.5)
+                  .lineHeight(22)
+                  .fontColor($r('app.color.ink'))
+                  .layoutWeight(1)
+                  .maxLines(4)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .padding({ left: 12, right: 14, top: 11, bottom: 11 })
+              .borderRadius(ARadius.md)
+              .backgroundColor($r('app.color.tint'))
+              .onClick(() => this.onOpen(linked.memoId))
+            }, (linked: Memo) => linked.memoId)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+
         if (!this.local) {
           Links({ memoId: this.memoId, kind: 'backlinks', onOpen: this.onOpen })
-          Links({ memoId: this.memoId, kind: 'related', onOpen: this.onOpen })
+          Links({ memoId: this.memoId, kind: 'related', controller: this.relatedLinks, onOpen: this.onOpen })
         }
-      }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 730 })
-      .padding({ left: 22, right: 22, top: 10, bottom: 48 })
-    }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .constraintSize({ maxWidth: 720 })
+      .padding({ left: 20, right: 20, top: 14, bottom: 52 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .edgeEffect(AScroll.edge, AScroll.page)
+    .onScrollEdge((edge: Edge) => {
+      if (edge === Edge.Bottom) {
+        this.relatedLinks.loadMore()
+      }
+    })
   }
 
   build() {
     Column() {
       Row({ space: 4 }) {
-        Image($r('app.media.ic_back')).width(44).height(44).padding(10).accessibilityText('返回').onClick(this.onBack)
-        Text('笔记').fontColor($r('app.color.ink')).fontSize(18).fontWeight(FontWeight.Bold)
+        IconBtn({
+          glyph: $r('sys.symbol.chevron_left'),
+          label: '返回',
+          tint: $r('app.color.ink'),
+          tap: () => this.onBack()
+        })
+        Text('笔记详情')
+          .fontColor($r('app.color.ink'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
         Blank()
         if (this.memo) {
-          Image($r('app.media.ic_share')).width(42).height(44).padding(11).accessibilityText('分享正文')
-            .onClick(() => this.share())
-          Button('编辑').fontSize(14).fontColor($r('app.color.link')).backgroundColor($r('app.color.tint'))
-            .height(34).onClick(() => this.action('edit'))
-          Image($r('app.media.ic_more')).width(44).height(44).padding(10).accessibilityText('更多操作')
-            .bindMenu(this.menu)
+          IconBtn({
+            glyph: $r('sys.symbol.share'),
+            label: '分享正文',
+            tint: $r('app.color.ink_secondary'),
+            tap: () => this.share()
+          })
+          Button('编辑', { type: ButtonType.Capsule })
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.link'))
+            .backgroundColor($r('app.color.tint'))
+            .height(32)
+            .padding({ left: 14, right: 14 })
+            .onClick(() => this.action('edit'))
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.more'))
+              .fontSize(ASize.icon)
+              .fontColor([$r('app.color.ink_secondary')])
+          }
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .stateStyles({
+            pressed: {
+              .backgroundColor($r('app.color.pressed'))
+            }
+          })
+          .accessibilityText('更多操作')
+          .bindMenu(this.menu)
         }
-      }.width('100%').padding({ left: 6, right: 6 }).height(58)
+      }
+      .width('100%')
+      .padding({ left: 6, right: 8 })
+      .height(ASize.header)
+      .alignItems(VerticalAlign.Center)
+
+      Divider().color($r('app.color.line'))
+
       if (this.memo) {
         if (this.local) {
-          Text('离线缓存 · 附件预览和更多关联笔记需联网').fontSize(13).fontColor($r('app.color.muted')).padding(8)
+          Row({ space: 6 }) {
+            Row().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.amber_fg'))
+            Text('离线缓存 · 附件原图与关联笔记需联网查看')
+              .fontSize(12)
+              .fontColor($r('app.color.amber_fg'))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.amber_bg'))
         }
         this.body(this.memo)
+      } else if (this.error) {
+        Column() {
+          Blank()
+          EmptyState({
+            glyph: $r('sys.symbol.doc_text'),
+            title: '无法打开笔记',
+            subtitle: this.error,
+            actionLabel: '重新加载',
+            danger: true,
+            onAction: () => this.load()
+          })
+          Blank()
+        }.width('100%').layoutWeight(1)
       } else {
-        Blank()
-        if (this.error) {
-          Text(this.error).fontSize(15).fontColor($r('app.color.muted')).padding(18)
-          Button('重新加载').backgroundColor($r('app.color.accent')).onClick(() => this.load())
-        } else {
-          LoadingProgress().width(32).height(32).color($r('app.color.accent'))
-        }
-        Blank()
+        Scroll() {
+          DetailSkeleton()
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.panel'))
   }

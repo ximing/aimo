@@ -1,5 +1,6 @@
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import { compressPhoto } from '../core/ImageUtil';
 import { DraftFile, fileFromPicker } from './EditorData';
 
 // An incoming Want can contain arbitrary strings. Never interpret plain paths or
@@ -71,6 +72,19 @@ export async function copySelection(filesDir: string, uri: string, name: string,
       await fs.copyFile(source.fd, file.uri);
     } finally {
       fs.closeSync(source);
+    }
+    if (file.mime.startsWith('image/') && typeof compressPhoto === 'function') {
+      try {
+        const result = await compressPhoto(file.uri, file.name, file.mime, filesDir);
+        if (result.changed) {
+          if (result.path !== file.uri) {
+            try { fs.unlinkSync(file.uri); } catch {}
+          }
+          return new DraftFile(result.path, result.name, result.mime, '', true);
+        }
+      } catch {
+        // Fall back to the uncompressed local copy if compression fails.
+      }
     }
     return new DraftFile(file.uri, file.name, file.mime, '', true);
   } catch {
