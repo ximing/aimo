@@ -139,6 +139,7 @@ export interface Config {
   harmonyPush: {
     projectId: string;
     serviceAccountFile: string;
+    extraAccountFiles: string;
   };
   huawei: {
     clientId: string; // AppGallery 应用级 OAuth 客户端 ID，空则跳过华为推送
@@ -318,6 +319,7 @@ export const config: Config = {
   harmonyPush: {
     projectId: process.env.HARMONY_PUSH_PROJECT_ID || '',
     serviceAccountFile: process.env.HARMONY_PUSH_SERVICE_ACCOUNT_FILE || '',
+    extraAccountFiles: process.env.HARMONY_PUSH_EXTRA_ACCOUNT_FILES || '',
   },
   huawei: {
     clientId: process.env.HUAWEI_PUSH_CLIENT_ID || '',

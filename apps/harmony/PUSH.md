@@ -4,14 +4,15 @@
 
 ## 开通推送
 
-1. 在 AppGallery Connect 创建与 [AppScope/app.json5](AppScope/app.json5) 包名一致的 HarmonyOS 应用，开通推送服务，用该应用对应的签名与 Profile 安装调试包。仅到期复习任务使用 `WORK`，以固定文案提醒用户，点击后进入对应笔记。其他内容和规则测试使用 `MARKETING`，按普通通知频控。消息自分类权益需在鸿蒙应用下单独申请。[接入准备](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-config-setting/) · [分类与权益](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/push-apply-right/)
+1. 在 AppGallery Connect 创建与安装包包名一致的 HarmonyOS 应用，开通推送服务，用该应用对应的签名与 Profile 安装。`entry/src/main/module.json5` 的 `client_id` 必须写成该应用的 OAuth Client ID 字面量，不能用资源引用。正式包 `plus.aimo.notes` 使用 `6917625474028941954`。手机上的独立测试包 `plus.aimo.notes.test` 属于项目 `101653523866343207`，Client ID 为 `6917625518008246072`，打测试包时替换这两处，不要写进正式包。正式项目 `101653523865208683` 的服务账号先发送；华为返回 `80300007` 时再试 `HARMONY_PUSH_EXTRA_ACCOUNT_FILES` 里的账号。测试项目账号单独挂载，不要放进仓库或镜像。仅到期复习任务使用 `WORK`，以固定文案提醒用户，点击后进入对应笔记。其他内容和规则测试使用 `MARKETING`，按普通通知频控。消息自分类权益需在鸿蒙应用下单独申请。[接入准备](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-config-setting/) · [分类与权益](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/push-apply-right/)
 2. 为同一项目创建可调用 Push Kit 的服务账号。将其 JSON 密钥文件以只读方式挂载到服务器，确保仅后端运行用户能够读取。保留华为文件中的 `key_id`、`sub_account` 与 `private_key`。文件不要放入 Git、镜像、HAP 或日志。更换密钥后重启服务可立即丢弃旧的内存缓存。[服务账号授权](https://developer.huawei.com/consumer/en/doc/doccenter-capabilities/push-jwt-token/)
 3. 在服务端运行环境提供下表两项变量。容器部署可以在私有 Compose 覆盖文件里为 `app` 添加 `environment` 与只读 `volumes`。仓库默认 Compose 不会自动挂载密钥，保留原有的 Android 配置即可。
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `HARMONY_PUSH_PROJECT_ID` | AppGallery Connect 项目设置中的数字项目 ID。请区分项目 ID 和应用的 OAuth 客户端 ID |
-| `HARMONY_PUSH_SERVICE_ACCOUNT_FILE` | 服务进程可读取的 JSON 绝对路径，在容器内可设为 `/run/secrets/aimo-harmony-push.json` |
+| `HARMONY_PUSH_PROJECT_ID` | 正式包所在项目的数字项目 ID。请区分项目 ID 和应用的 OAuth 客户端 ID |
+| `HARMONY_PUSH_SERVICE_ACCOUNT_FILE` | 正式项目服务账号 JSON 的绝对路径，在容器内可设为 `/run/secrets/aimo-harmony-push.json` |
+| `HARMONY_PUSH_EXTRA_ACCOUNT_FILES` | 可选。其他项目服务账号 JSON 的绝对路径，逗号分隔。文件里的 `project_id` 决定发送地址。商店项目返回 `80300007` 时才继续尝试 |
 
 启用需要部署本次修改过的服务器。未配置时，安卓 `huawei` 渠道继续走现有 V1，鸿蒙不会登记。服务器预检会在本地尝试签发 JWT，密钥不可用时返回关闭状态。预检通过只表示本地签名成功，项目权限、签名归属和通知送达仍需真机联调。
 
