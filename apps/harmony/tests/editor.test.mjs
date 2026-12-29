@@ -43,11 +43,29 @@ test('editing preserves untouched optional fields and clears removed items expli
     tags: [{ name: '原标签' }], relations: [{ memoId: 'ref' }] }
   const unchanged = { ...draft(), source: original.source, categoryId: original.categoryId,
     files: [DraftFile.existing(attachment)], tags: ['原标签'], relations: original.relations }
-  assert.deepEqual(memoWrite(unchanged, original), { content: '笔记', isPublic: false })
+  assert.deepEqual(memoWrite(unchanged, original), { content: '笔记' })
   assert.deepEqual(memoWrite(draft(), original), {
-    content: '笔记', type: 'text', isPublic: false, attachments: [], tags: [],
+    content: '笔记', type: 'text', attachments: [], tags: [],
     relationIds: [], source: '', categoryId: null,
   })
+})
+
+test('new notes ignore stale public flags and edits leave Web visibility untouched', () => {
+  const old = { ...draft(), isPublic: true }
+  assert.equal(memoWrite(old).isPublic, false)
+  for (const isPublic of [false, true, undefined]) {
+    const original = { memoId: 'existing', isPublic }
+    assert.equal(Object.hasOwn(memoWrite(old, original), 'isPublic'), false)
+    assert.equal(Object.hasOwn(memoWrite(draft(), original), 'isPublic'), false)
+  }
+})
+
+test('Harmony can receive shared files without publishing or sending notes', () => {
+  const screens = ['Metadata', 'Editor', '../pages/Workspace', '../pages/Detail', '../components/MemoCard']
+    .map(source).join('\n')
+  assert.doesNotMatch(screens, /分享正文|设为公开|设为私密|公开笔记|ShareController|action\('visibility'\)|VisibilityRequest/)
+  assert.match(source('Metadata'), /if \(this\.isPublic\)/)
+  assert.match(source('../incoming/Inbox'), /systemShare\.getSharedData/)
 })
 
 test('invalid input and missing attachment IDs cannot be submitted', () => {

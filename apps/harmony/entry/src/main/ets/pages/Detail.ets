@@ -1,6 +1,4 @@
 import { common } from '@kit.AbilityKit'
-import { systemShare } from '@kit.ShareKit'
-import { uniformTypeDescriptor } from '@kit.ArkData'
 import { api, Unreachable } from '../core/Api'
 import { offline } from '../core/Offline'
 import { Memo, MemoPage, Category, Attachment, Tag } from '../core/Models'
@@ -212,18 +210,6 @@ export struct Detail {
     }
   }
 
-  private async share(): Promise<void> {
-    if (!this.memo) return
-    try {
-      const data = new systemShare.SharedData({
-        utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT, content: this.memo.content
-      })
-      await new systemShare.ShareController(data).show(this.context(), {})
-    } catch (_) {
-      this.toast('无法打开分享，请尝试复制正文')
-    }
-  }
-
   private action(name: string): void {
     if (this.memo) this.onAction(name, this.memo)
   }
@@ -234,7 +220,6 @@ export struct Detail {
       MenuItem({ content: '引用' }).onClick(() => this.action('quote'))
       MenuItem({ content: '复制正文' }).onClick(() => this.action('copy'))
       MenuItem({ content: '修改分类' }).onClick(() => this.action('category'))
-      MenuItem({ content: this.memo?.isPublic ? '设为私密' : '设为公开' }).onClick(() => this.action('visibility'))
       MenuItem({ content: '删除' }).contentFontColor($r('app.color.danger')).onClick(() => this.action('delete'))
     }
   }
@@ -406,12 +391,6 @@ export struct Detail {
           .fontWeight(FontWeight.Bold)
         Blank()
         if (this.memo) {
-          IconBtn({
-            glyph: $r('sys.symbol.share'),
-            label: '分享正文',
-            tint: $r('app.color.ink_secondary'),
-            tap: () => this.share()
-          })
           Button('编辑', { type: ButtonType.Capsule })
             .fontSize(13.5)
             .fontWeight(FontWeight.Medium)

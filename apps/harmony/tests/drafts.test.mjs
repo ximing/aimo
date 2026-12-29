@@ -166,6 +166,17 @@ test('handoff interrupted by process death never recovers a queued or delivered 
   }
 })
 
+test('legacy draft flags cannot publish a new note or override the cloud note', t => {
+  const dir = folder(t)
+  const fresh = new DraftStore(dir, 'a')
+  fresh.write({ ...form(), isPublic: true })
+  assert.equal(fresh.read().values.isPublic, false)
+  const original = { memoId: 'stored', updatedAt: 3, isPublic: true }
+  const edit = new DraftStore(dir, 'a', original)
+  edit.write(form())
+  assert.equal(edit.read(original).values.isPublic, true)
+})
+
 test('a deleted source memo can be recovered privately without replacing a separate new draft', t => {
   const dir = folder(t)
   const memo = {memoId:'id',updatedAt:3}

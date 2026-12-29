@@ -244,6 +244,15 @@ test('the outbox refuses overflow instead of evicting an unsynced note', async (
   assert.ok(offline.accepted(first))
 })
 
+test('old public draft is private after an offline restart and sync', async () => {
+  await saveDraft({ ...draft(), isPublic: true }, undefined, () => true, user.uid)
+  await reopen()
+  assert.equal(offline.pending()[0].values.isPublic, false)
+  network = online
+  await offline.sync()
+  assert.equal(JSON.parse(writes()[0].content).isPublic, false)
+})
+
 test('only an explicit missing memo allows a private fork, never a proxy failure or expired session', async () => {
   const publicEdit = () => saveDraft({ ...draft(), isPublic: true }, memo(), () => true, user.uid)
   for (const statusCode of [404, 401, 502]) {

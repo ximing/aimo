@@ -35,12 +35,6 @@ interface MoveRequest {
   categoryId: string | null
 }
 
-interface VisibilityRequest {
-  expectedUpdatedAt: number
-  content: string
-  isPublic: boolean
-}
-
 interface MemoUpdateReply {
   memo?: Memo
 }
@@ -454,34 +448,6 @@ export struct Workspace {
       this.newCategoryColor = CATEGORY_COLORS[0]
       this.moving = item
       this.loadCategories()
-    } else if (name === 'visibility') {
-      this.run(async () => {
-        const path = '/memos/' + encodeURIComponent(item.memoId)
-        const current = await api.get<Memo>(path)
-        const nextPublic = !current.isPublic
-        const request: VisibilityRequest = { expectedUpdatedAt: current.updatedAt, content: current.content, isPublic: nextPublic }
-        const reply = await api.put<MemoUpdateReply>(path, request)
-        const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
-          memoId: current.memoId,
-          uid: current.uid,
-          content: current.content,
-          type: current.type,
-          categoryId: current.categoryId,
-          isPublic: nextPublic,
-          source: current.source,
-          attachments: current.attachments,
-          relations: current.relations,
-          tags: current.tags,
-          createdAt: current.createdAt,
-          updatedAt: Date.now()
-        }
-        offline.remember([updated])
-        this.timeline.patch(updated)
-        this.discover.patch(updated)
-        memCache.invalidate('reviews.')
-        if (this.selected() === item.memoId) this.detailRevision++
-        this.toast(updated.isPublic ? '已设为公开' : '已设为私密')
-      })
     } else if (name === 'quote') {
       this.quote = item
       this.openEditor('text')

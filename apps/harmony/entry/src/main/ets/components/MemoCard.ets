@@ -69,7 +69,6 @@ export struct MemoCard {
         MenuItem({ content: '引用' }).onClick(() => this.action('quote'))
         MenuItem({ content: '复制正文' }).onClick(() => this.action('copy'))
         MenuItem({ content: '修改分类' }).onClick(() => this.action('category'))
-        MenuItem({ content: this.memo.isPublic ? '设为私密' : '设为公开' }).onClick(() => this.action('visibility'))
       }
       MenuItemGroup() {
         MenuItem({ content: '删除' }).contentFontColor($r('app.color.danger')).onClick(() => this.action('delete'))

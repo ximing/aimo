@@ -217,6 +217,7 @@ class OfflineStore {
             !draft.relations.every((m: Memo) => !!m && validMemoId(m.memoId)) ||
             !Number.isFinite(entry.created) || typeof entry.hint !== 'string') throw new Error()
           // Validate the nested structure used by the sender before admitting any new writes.
+          entry.values.isPublic = entry.original?.isPublic === true
           cloneNote(entry)
           keys.add(entry.key)
           entry.values.files.forEach((file: DraftFile, i: number) => {
@@ -437,7 +438,7 @@ class OfflineStore {
     if (this.preparing.has(key) || this.accepted(key)) throw new Error('此草稿已保存，请先查看本机待同步或云端记录')
     const files: DraftFile[] = []
     const draft: EditorValues = {
-      content: values.content, source: values.source, isPublic: values.isPublic, categoryId: values.categoryId,
+      content: values.content, source: values.source, isPublic: original?.isPublic === true, categoryId: values.categoryId,
       tags: values.tags.slice(), relations: values.relations.slice(), files: files
     }
     const note: PendingNote = {

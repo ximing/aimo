@@ -75,7 +75,7 @@ export interface MemoWrite {
   expectedUpdatedAt?: number;
   content: string;
   source?: string;
-  isPublic: boolean;
+  isPublic?: boolean;
   type?: string;
   categoryId?: string | null;
   tags?: string[];
@@ -107,7 +107,9 @@ function sameList(left: string[], right: string[]): boolean {
 
 export function memoWrite(draft: EditorValues, original?: Memo): MemoWrite {
   checkDraft(draft);
-  const body: MemoWrite = { content: draft.content.trim(), isPublic: draft.isPublic };
+  // Web owns visibility. Ignore legacy drafts and never overwrite it on an edit.
+  const body: MemoWrite = { content: draft.content.trim() };
+  if (!original) body.isPublic = false;
   const originalFiles = original?.attachments || [];
   const ids = draft.files.map((file: DraftFile) => file.id);
   if (ids.some((id: string) => !id)) {

@@ -31,7 +31,7 @@ export struct Metadata {
   @Link selectedTags: string[];
   @Link relations: Memo[];
   @Link source: string;
-  @Link isPublic: boolean;
+  @Prop isPublic: boolean = false;
   @Link dirty: boolean;
   @Link creatingCategory: boolean;
   @State private categories: Category[] = [];
@@ -446,26 +446,13 @@ export struct Metadata {
             this.dirty = true;
           })
       }.width('100%').padding({ top: 10, bottom: 10 }).alignItems(VerticalAlign.Center)
-      Divider().color($r('app.color.line'))
-
-      Row({ space: 8 }) {
-        Column({ space: 3 }) {
-          Text('公开笔记')
-            .fontSize(14.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ink'))
-          Text(this.isPublic ? '获得链接的人可查看笔记和附件' : '仅自己可见')
-            .fontSize(12)
-            .fontColor(this.isPublic ? $r('app.color.amber_fg') : $r('app.color.muted'))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Toggle({ type: ToggleType.Switch, isOn: this.isPublic })
-          .selectedColor($r('app.color.accent'))
-          .accessibilityText('公开笔记')
-          .onChange((checked: boolean) => {
-            this.isPublic = checked;
-            this.dirty = true;
-          })
-      }.width('100%').padding({ top: 12, bottom: 14 }).alignItems(VerticalAlign.Center)
+      if (this.isPublic) {
+        Divider().color($r('app.color.line'))
+        Text('这条笔记已公开，持有链接的人也能看到保存后的内容。')
+          .fontSize(13)
+          .fontColor($r('app.color.amber_fg'))
+          .padding({ top: 12, bottom: 14 })
+      }
     }
     .alignItems(HorizontalAlign.Start)
     .padding({ left: 14, right: 14 })

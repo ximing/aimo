@@ -31,7 +31,6 @@ export struct Editor {
   onCancel: () => void = () => {};
 
   @State @Watch('changed') private content: string = '';
-  @State @Watch('changed') private isPublic: boolean = false;
   @State @Watch('changed') private source: string = '';
   @State @Watch('changed') private categoryId: string = '';
   @State @Watch('changed') private tags: string[] = [];
@@ -70,7 +69,6 @@ export struct Editor {
     const existing = this.memo;
     if (existing) {
       this.content = existing.content;
-      this.isPublic = existing.isPublic || false;
       this.source = existing.source || '';
       this.categoryId = existing.categoryId || '';
       this.tags = (existing.tags || []).map((tag: Tag) => tag.name);
@@ -96,7 +94,6 @@ export struct Editor {
         this.content = draft.content;
         this.source = draft.source;
         this.categoryId = draft.categoryId;
-        this.isPublic = draft.isPublic;
         this.tags = draft.tags;
         this.relations = draft.relations;
         this.files = draft.files;
@@ -151,7 +148,7 @@ export struct Editor {
 
   private values(): EditorValues {
     return {
-      content: this.content, source: this.source, isPublic: this.isPublic, categoryId: this.categoryId,
+      content: this.content, source: this.source, isPublic: this.memo?.isPublic === true, categoryId: this.categoryId,
       tags: this.tags, relations: this.relations, files: this.files
     };
   }
@@ -881,7 +878,7 @@ export struct Editor {
             categoryId: $categoryId,
             relations: $relations,
             source: $source,
-            isPublic: $isPublic,
+            isPublic: this.memo?.isPublic === true,
             dirty: $dirty,
             creatingCategory: $creatingCategory
           }).enabled(!this.saving)

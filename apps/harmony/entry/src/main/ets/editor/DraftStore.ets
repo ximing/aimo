@@ -161,7 +161,7 @@ export class DraftStore {
     const conflict = !asNew && entry.baseTime !== this.baseTime;
     this.baseTime = entry.baseTime;
     const values: EditorValues = {
-      content: entry.content, source: entry.source, isPublic: asNew ? false : entry.isPublic, categoryId: entry.categoryId,
+      content: entry.content, source: entry.source, isPublic: original?.isPublic === true, categoryId: entry.categoryId,
       tags: entry.tags, relations: entry.relations, files: files
     };
     return { values: values, missing: missing, conflict: conflict };
