@@ -8,6 +8,7 @@ import {
   Param,
   QueryParam,
   CurrentUser,
+  Res,
 } from 'routing-controllers';
 import { Service } from 'typedi';
 
@@ -18,6 +19,7 @@ import { MemoService } from '../../services/memo.service.js';
 import { UserService } from '../../services/user.service.js';
 import { logger } from '../../utils/logger.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
+import { validClientRequestId, WriteConflictError } from '../../utils/write-guard.js';
 
 import type {
   CreateMemoDto,
@@ -26,6 +28,7 @@ import type {
   UpdateMemoDto,
   UserInfoDto,
 } from '@aimo/dto';
+import type { Response } from 'express';
 
 @Service()
 @JsonController('/api/v1/memos')
@@ -182,7 +185,11 @@ export class MemoV1Controller {
   }
 
   @Post()
-  async createMemo(@Body() memoData: CreateMemoDto, @CurrentUser() user: UserInfoDto) {
+  async createMemo(
+    @Body() memoData: CreateMemoDto,
+    @CurrentUser() user: UserInfoDto,
+    @Res() response: Response
+  ) {
     try {
       if (!user?.uid) {
         return ResponseUtility.error(ErrorCode.UNAUTHORIZED);
@@ -190,6 +197,13 @@ export class MemoV1Controller {
 
       if (!memoData.content) {
         return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Content is required');
+      }
+
+      if (
+        memoData.clientRequestId !== undefined &&
+        !validClientRequestId(memoData.clientRequestId)
+      ) {
+        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Invalid clientRequestId');
       }
 
       const memo = await this.memoService.createMemo(
@@ -204,13 +218,17 @@ export class MemoV1Controller {
         memoData.updatedAt,
         memoData.tags,
         memoData.tagIds,
-        memoData.source
+        memoData.source,
+        memoData.clientRequestId
       );
       return ResponseUtility.success({
         message: 'Memo created successfully',
         memo,
       });
     } catch (error) {
+      if (error instanceof WriteConflictError) {
+        return response.status(409).json(ResponseUtility.error(ErrorCode.WRITE_CONFLICT));
+      }
       logger.error('Create memo error:', error);
       return ResponseUtility.error(ErrorCode.DB_ERROR);
     }
@@ -239,7 +257,8 @@ export class MemoV1Controller {
   async updateMemo(
     @Param('memoId') memoId: string,
     @Body() memoData: UpdateMemoDto,
-    @CurrentUser() user: UserInfoDto
+    @CurrentUser() user: UserInfoDto,
+    @Res() response: Response
   ) {
     try {
       if (!user?.uid) {
@@ -248,6 +267,13 @@ export class MemoV1Controller {
 
       if (!memoData.content) {
         return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Content is required');
+      }
+
+      if (
+        memoData.expectedUpdatedAt !== undefined &&
+        (!Number.isSafeInteger(memoData.expectedUpdatedAt) || memoData.expectedUpdatedAt < 0)
+      ) {
+        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Invalid expectedUpdatedAt');
       }
 
       const memo = await this.memoService.updateMemo(
@@ -261,7 +287,8 @@ export class MemoV1Controller {
         memoData.isPublic,
         memoData.tags,
         memoData.tagIds,
-        memoData.source
+        memoData.source,
+        memoData.expectedUpdatedAt
       );
       if (!memo) {
         return ResponseUtility.error(ErrorCode.NOT_FOUND);
@@ -272,6 +299,9 @@ export class MemoV1Controller {
         memo,
       });
     } catch (error) {
+      if (error instanceof WriteConflictError) {
+        return response.status(409).json(ResponseUtility.error(ErrorCode.WRITE_CONFLICT));
+      }
       logger.error('Update memo error:', error);
       return ResponseUtility.error(ErrorCode.DB_ERROR);
     }

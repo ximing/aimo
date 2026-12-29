@@ -3,6 +3,8 @@
  * Business logic for attachment management
  */
 
+import { createHash } from 'node:crypto';
+
 import dayjs from 'dayjs';
 import { nanoid } from 'nanoid';
 import { Service } from 'typedi';
@@ -16,6 +18,7 @@ import { UnifiedStorageAdapterFactory } from '../sources/unified-storage-adapter
 import { safeFileExtension } from '../utils/file-extension.js';
 import { lanceStringLiteral } from '../utils/lance-string.js';
 import { logger } from '../utils/logger.js';
+import { duplicateEntry, requestResourceId, WriteConflictError } from '../utils/write-guard.js';
 
 import { MultimodalEmbeddingService } from './multimodal-embedding.service.js';
 
@@ -25,6 +28,7 @@ import type { Attachment } from '../db/schema/attachments.js';
 
 export interface CreateAttachmentOptions {
   uid: string;
+  clientRequestId?: string;
   buffer: Buffer;
   filename: string;
   mimeType: string;
@@ -59,14 +63,45 @@ export class AttachmentService {
    * @param options - Options for creating the attachment, including optional createdAt for imports
    */
   async createAttachment(options: CreateAttachmentOptions): Promise<AttachmentDto> {
-    const { uid, buffer, filename, mimeType, size, createdAt, properties } = options;
+    const { uid, buffer, filename, mimeType, size, createdAt, properties, clientRequestId } =
+      options;
 
-    // Generate storage path: {uid}/{YYYY-MM-DD}/{nanoid24}.{ext}
-    // Note: prefix (e.g., 'attachments') is added by the storage adapter
-    const fileId = nanoid(24);
+    const db = getDatabase();
+    const fileId = clientRequestId ? requestResourceId('f', uid, clientRequestId) : nanoid(24);
+    // The DB key is stable. Each concurrent upload gets its own object, so the loser
+    // never overwrites the winner. Bind the replay to the same metadata and bytes.
+    const digest = clientRequestId
+      ? createHash('sha256')
+          .update(JSON.stringify([fileId, filename, mimeType, size, createdAt, properties]))
+          .update(buffer)
+          .digest('hex')
+      : undefined;
+    const findExisting = async (): Promise<Attachment | undefined> => {
+      const [row] = await db
+        .select()
+        .from(attachments)
+        .where(and(eq(attachments.attachmentId, fileId), eq(attachments.uid, uid)))
+        .limit(1);
+      return row;
+    };
+    const replay = async (row: Attachment) => {
+      if (
+        row.uid !== uid ||
+        Number(row.deletedAt) !== 0 ||
+        !row.path.includes(`/${fileId}-${digest}-`)
+      ) {
+        throw new WriteConflictError();
+      }
+      return this.convertToAttachmentDto(row, await this.generateAccessUrl(row));
+    };
+    if (clientRequestId) {
+      const existing = await findExisting();
+      if (existing) return replay(existing);
+    }
+    const objectId = digest ? `${fileId}-${digest}-${nanoid(24)}` : fileId;
     const extension = safeFileExtension(filename);
     const dateString = dayjs().format('YYYY-MM-DD');
-    const path = `${uid}/${dateString}/${fileId}.${extension}`;
+    const path = `${uid}/${dateString}/${objectId}.${extension}`;
 
     // Upload file to storage
     await this.storageAdapter.uploadFile(path, buffer);
@@ -75,34 +110,42 @@ export class AttachmentService {
     const attachmentCreatedAt = createdAt ? new Date(createdAt) : new Date();
     const attachmentConfig = config.attachment;
 
-    const db = getDatabase();
-
     // Insert scalar fields into MySQL
-    await db.insert(attachments).values({
-      attachmentId: fileId,
-      uid,
-      filename,
-      type: mimeType,
-      size,
-      storageType: attachmentConfig.storageType,
-      path, // Store full storage path for URL reconstruction
-      bucket: this.getStorageMetadata('bucket', attachmentConfig),
-      prefix: this.getStorageMetadata('prefix', attachmentConfig),
-      endpoint: this.getStorageMetadata('endpoint', attachmentConfig),
-      region: this.getStorageMetadata('region', attachmentConfig),
-      isPublicBucket: this.getStorageMetadata('isPublicBucket', attachmentConfig),
-      properties: properties || '{}', // Use provided properties or default to empty object
-      createdAt: attachmentCreatedAt,
-    });
+    try {
+      await db.insert(attachments).values({
+        attachmentId: fileId,
+        uid,
+        filename,
+        type: mimeType,
+        size,
+        storageType: attachmentConfig.storageType,
+        path, // Store full storage path for URL reconstruction
+        bucket: this.getStorageMetadata('bucket', attachmentConfig),
+        prefix: this.getStorageMetadata('prefix', attachmentConfig),
+        endpoint: this.getStorageMetadata('endpoint', attachmentConfig),
+        region: this.getStorageMetadata('region', attachmentConfig),
+        isPublicBucket: this.getStorageMetadata('isPublicBucket', attachmentConfig),
+        properties: properties || '{}', // Use provided properties or default to empty object
+        createdAt: attachmentCreatedAt,
+      });
+    } catch (error) {
+      if (!clientRequestId || !duplicateEntry(error)) throw error;
+      const existing = await findExisting();
+      if (!existing) throw new WriteConflictError();
+      if (existing.path !== path) {
+        try {
+          await this.storageAdapter.deleteFile(path);
+        } catch {
+          logger.warn('Failed to remove redundant upload', { attachmentId: fileId });
+        }
+      }
+      return replay(existing);
+    }
 
-    // Fetch the created record to get auto-generated timestamps
-    const results = await db
-      .select()
-      .from(attachments)
-      .where(eq(attachments.attachmentId, fileId))
-      .limit(1);
-
-    const record = results[0]!;
+    const record = await findExisting();
+    if (!record || record.uid !== uid || Number(record.deletedAt) !== 0) {
+      throw new WriteConflictError();
+    }
 
     // Insert complete record into LanceDB attachments table (without embedding initially)
     const attachmentsTable = await this.lanceDatabaseService.openTable('attachments');
