@@ -11,6 +11,9 @@ import { IconBtn, SegmentControl } from '../design/UiKit'
 import { ARadius, ASize } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
 
+// Set only after the Aimo app filing is issued. A website ICP number is not an app filing.
+const APP_ICP_NUMBER: string = ''
+
 interface Nickname {
   nickname: string
 }
@@ -455,6 +458,27 @@ export struct Settings {
   }
 
   @Builder
+  private filingInfo() {
+    if (APP_ICP_NUMBER.length > 0) {
+      Column({ space: 5 }) {
+        Text(APP_ICP_NUMBER)
+          .fontSize(14)
+          .fontColor($r('app.color.ink'))
+          .copyOption(CopyOptions.LocalDevice)
+        Text('工信部备案查询 ↗')
+          .fontSize(13)
+          .fontColor($r('app.color.link'))
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .accessibilityText('应用备案号 ' + APP_ICP_NUMBER + '，前往工信部查询')
+      .onClick(() => this.open('https://beian.miit.gov.cn/'))
+      Divider().color($r('app.color.line')).margin({ left: 16, right: 16 })
+    }
+  }
+
+  @Builder
   private aboutApp() {
     Column({ space: 16 }) {
       Column({ space: 10 }) {
@@ -517,6 +541,7 @@ export struct Settings {
       .border({ width: 0.8, color: $r('app.color.line') })
 
       Column() {
+        this.filingInfo()
         this.menuRow('隐私政策', '', '↗', false,
           () => this.open('https://m.aimo.plus/harmony-privacy.html'))
         Divider().color($r('app.color.line')).margin({ left: 16, right: 16 })
@@ -570,6 +595,7 @@ export struct Settings {
             Column() {
               this.menuRow('检查更新', this.version, '›', this.busy === 'update', () => this.checkUpdate())
               Divider().color($r('app.color.line')).margin({ left: 16, right: 16 })
+              this.filingInfo()
               this.menuRow('隐私政策', '', '↗', false,
                 () => this.open('https://m.aimo.plus/harmony-privacy.html'))
               Divider().color($r('app.color.line')).margin({ left: 16, right: 16 })

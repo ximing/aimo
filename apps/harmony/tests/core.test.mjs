@@ -566,3 +566,13 @@ test('a closed session never silently retries a mutation', async () => {
   await assert.rejects(client.upload('/attachments/upload', '/private/x', 'f', 'image/jpeg'))
   assert.deepEqual(requests.map(req => req.method), ['POST', 'PUT', 'PATCH', 'DELETE', 'POST'])
 })
+
+test('the app filing is optional during review and links to the MIIT registry when present', () => {
+  const settings = source('account/Settings')
+  const number = settings.match(/const APP_ICP_NUMBER: string = '([^']*)'/)?.[1]
+  assert.equal(typeof number, 'string')
+  if (number) assert.match(number, /^京ICP备\d+号-\d+A$/)
+  assert.match(settings, /if \(APP_ICP_NUMBER\.length > 0\) \{\s+Column[^]*?Text\(APP_ICP_NUMBER\)/)
+  assert.ok(settings.includes("this.open('https://beian.miit.gov.cn/')"))
+  assert.equal(settings.match(/this\.filingInfo\(\)/g)?.length, 2)
+})
