@@ -87,10 +87,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    AppStorage.setOrCreate('appInBackground', false)
     AppStorage.setOrCreate('workspaceActive', Date.now())
   }
 
   onBackground(): void {
+    AppStorage.setOrCreate('appInBackground', true)
     AppStorage.setOrCreate('appBackground', Date.now())
     audioPlayer.pause()
   }

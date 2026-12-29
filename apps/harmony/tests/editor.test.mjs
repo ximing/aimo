@@ -13,8 +13,9 @@ function moduleUrl(text) {
 }
 
 const protocol = moduleUrl(source('../core/Protocol'))
-const model = moduleUrl(source('EditorData').replace("'../core/Protocol'", "'" + protocol + "'"))
-const { DraftFile, appendRecognized, checkDraft, fileFromPicker, memoWrite } = await import(model)
+const model = moduleUrl(source('EditorData')
+  .replace("'../core/Protocol'", "'" + protocol + "'"))
+const { DraftFile, appendRecognized, flashTags, checkDraft, fileFromPicker, fileRequestId, memoWrite } = await import(model)
 const { api, saveDraft, recognizeImage, transcribe } = await import(moduleUrl(source('EditorRequests')
   .replace("import { offline } from '../core/Offline';", 'const offline = {};')
   .replace("import { api } from '../core/Api';", 'export const api = {};')
@@ -174,6 +175,20 @@ test('editor uses 500ms async autosave debounce and keeps editing non-blocking d
   assert.match(editorSrc, /正在识别文字，请等待完成或点停止等待后保存/)
 })
 
+test('recognition uploads carry only the managed UUID, never a private URI, as request identity', async () => {
+  const id = '759690ce-1190-4a27-8d1b-174d8be5b8c4'
+  const uri = '/files/aimo-asset-' + id + '.jpg'
+  const file = new DraftFile(uri, 'image.jpg', 'image/jpeg', '', true)
+  const calls = []
+  api.upload = async (...args) => { calls.push(args); return {attachment:{attachmentId:'one'}} }
+  api.get = async () => ({url:'https://m.aimo.plus/a.jpg'})
+  api.post = async () => ({texts:['text']})
+  assert.equal(await recognizeImage(file, active), 'text')
+  assert.deepEqual(calls[0].slice(4), ['file', id])
+  assert.equal(fileRequestId(new DraftFile(uri, 'image.jpg', 'image/jpeg')), undefined)
+  assert.equal(fileRequestId(new DraftFile('/files/photo.jpg','photo.jpg','image/jpeg','',true)), undefined)
+})
+
 test('editor cancels active recognition on removeFile, guards text append, supports PDF OCR and video badge', () => {
   const editorSrc = source('Editor')
   assert.match(editorSrc, /@State private recognizingKey: string = ''/)
@@ -207,4 +222,21 @@ test('viewer uses per-slide VideoSlide, edge-unlocks Photo, and downloads before
   assert.match(viewerSrc, /statusCode === 401 \|\| statusCode === 403 \|\| statusCode === 404/)
   const saveFn = viewerSrc.slice(viewerSrc.indexOf('private async save()'))
   assert.ok(saveFn.indexOf('api.download(') < saveFn.indexOf('DocumentViewPicker'), 'download must precede DocumentViewPicker')
+})
+
+test('attachment alone is sufficient before upload, but writes require its persisted ID', () => {
+  const file = new DraftFile('/image', 'board.png', 'image/png')
+  const note = { ...draft(), content: '  ', files: [file] }
+  assert.doesNotThrow(() => checkDraft(note))
+  assert.throws(() => memoWrite(note), /上传/)
+  file.id = 'image1'
+  assert.deepEqual(memoWrite(note).attachments, ['image1'])
+  assert.equal(memoWrite(note).content, '')
+  assert.throws(() => memoWrite({ ...note, files: [] }), /内容/)
+})
+
+test('voice note tagging uses only the local matching vocabulary and a private capture label', () => {
+  const cache = [{tags:[{name:'HarmonyOS'},{name:'鸿蒙'},{name:'跑步'},{name:'鸿蒙'}]}]
+  assert.deepEqual(flashTags('鸿蒙 harmonyos',cache),['语音闪记','HarmonyOS','鸿蒙'])
+  assert.deepEqual(flashTags('',cache),['语音闪记'])
 })

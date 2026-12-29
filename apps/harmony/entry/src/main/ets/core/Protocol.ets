@@ -11,6 +11,10 @@ export class MissingResource extends Error {
   constructor(message: string) { super(message) }
 }
 
+export class WriteConflict extends Error {
+  constructor() { super('云端笔记已变化，请重新打开后再试') }
+}
+
 // The v1 controllers also return session errors in HTTP 200 envelopes.
 export function decode<T>(status: number, raw: string, expired: () => void): T {
   if (status === 401) {
@@ -35,6 +39,7 @@ export function decode<T>(status: number, raw: string, expired: () => void): T {
   if (value.code === 3 && (status === 200 || status === 404)) {
     throw new MissingResource(value.msg || '资源不存在')
   }
+  if (status === 409 && value.code === 409) throw new WriteConflict()
   if (value.code !== 0 || status < 200 || status >= 300) {
     throw new Error(value.msg || '请求失败，请稍后重试')
   }

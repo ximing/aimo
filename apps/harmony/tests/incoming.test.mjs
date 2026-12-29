@@ -95,7 +95,7 @@ test('manifest, batch limit and rejected file handling match ShareKit', async ()
 test('cold and warm card targets route through the same authenticated workspace', async () => {
   const ability = await load(`
     class UIAbility { context = { filesDir: 'private' } }
-    const initAccount = () => {}, watchPushToken = () => {}
+    const initAccount = () => {}, watchPushToken = () => {}, watchHealth = () => {}
     export const calls = []
     const AppStorage = { setOrCreate: (name, target) => calls.push(target) }
     const notificationMemoId = want => want.parameters?.aimoMemoId
@@ -126,10 +126,10 @@ async function workspace() {
     ${code('discover/Discover').match(/export class DiscoverController[\s\S]*?\n\}/)[0]}
     const refreshWidgets = () => {}
     const audioPlayer = { pause() {} }
-    const memCache = { get() { return undefined }, set() {}, invalidate() {} }
+    const memCache = { epoch: () => 1, get() { return undefined }, set() {}, invalidate() {} }
     const validMemoId = id => /^[a-z0-9_-]+$/i.test(id)
     const peekImport = () => undefined
-    const offline = {readForEdit: async () => { throw Error('gone') }}
+    const offline = {pending: () => [{ state: 'waiting' }], sync: async () => 1, readForEdit: async () => { throw Error('gone') }}
     const errorText = err => err.message
     ${logic}
     }
@@ -179,7 +179,13 @@ test('keyboard shortcuts cannot interrupt editing or a picker, pending saves ret
   assert.equal(saves, 1)
   assert.equal(screen.editing, 'text')
   assert.equal(screen.selected(), 'm1')
+  let localRefreshes = 0
+  screen.timeline.refreshPending = () => localRefreshes++
   screen.closeEditor({ memoId: 'pending', pending: true })
+  assert.equal(localRefreshes, 1)
+  assert.equal(screen.revision, 0, 'no remote reload before sync')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(localRefreshes, 2)
   assert.equal(screen.selected(), '')
   assert.equal(screen.editing, '')
   assert.equal(screen.revision, 1)

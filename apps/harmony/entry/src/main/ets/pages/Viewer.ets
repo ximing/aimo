@@ -1,12 +1,12 @@
 import { common } from '@kit.AbilityKit'
-import { media } from '@kit.MediaKit'
+import type { media } from '@kit.MediaKit'
 import { picker, fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import { Attachment } from '../core/Models'
 import { mediaUrl } from '../core/Protocol'
 import { briefSize } from '../core/Feed'
 import { api, DownloadHandle, RequestCanceled } from '../core/Api'
-import { audioPlayer } from '../core/AudioPlayer'
+import { audioPlayer, createAudioPlayer } from '../core/AudioPlayer'
 import { ARadius, ASize, formatClock } from '../design/Tokens'
 
 @Component
@@ -16,61 +16,84 @@ struct Recording {
   onErrorRefresh: () => void = () => {}
   private player?: media.AVPlayer
   private disposed: boolean = false
+  private wantsPlayback: boolean = true
   @State private state: string = 'idle'
   @State private time: number = 0
   @State private length: number = 0
   @StorageProp('appBackground') @Watch('onAppBackground') private backgroundAt: number = 0
+  @StorageProp('appInBackground') private inBackground: boolean = false
 
-  aboutToAppear(): void { this.prepare() }
+  aboutToAppear(): void {
+    this.wantsPlayback = !this.inBackground
+    this.prepare()
+  }
 
   aboutToDisappear(): void {
     this.disposed = true
+    this.wantsPlayback = false
     this.player?.release().catch(() => {})
+    this.player = undefined
   }
 
   private onAppBackground(): void {
-    if (this.state === 'playing') {
+    this.wantsPlayback = false
+    if (this.state === 'playing' || this.player?.state === 'playing') {
       this.player?.pause().catch(() => {})
     }
   }
 
   private async prepare(): Promise<void> {
     try {
-      if (typeof canIUse === 'function' && !canIUse('SystemCapability.Multimedia.Media.AVPlayer')) {
-        throw new Error('设备不支持音频播放')
+      const player = await createAudioPlayer()
+      if (!player) {
+        if (!this.disposed) this.state = 'error'
+        return
       }
-      const player = await media.createAVPlayer()
       if (this.disposed) {
         await player.release()
         return
       }
       this.player = player
       player.on('error', () => {
-        if (this.disposed) return
+        if (this.disposed || this.player !== player) return
         this.state = 'error'
-        this.onErrorRefresh()
+        if (this.wantsPlayback && !this.inBackground) this.onErrorRefresh()
       })
-      player.on('timeUpdate', (value: number) => { this.time = Math.max(0, value) })
+      player.on('timeUpdate', (value: number) => {
+        if (!this.disposed && this.player === player) this.time = Math.max(0, value)
+      })
       player.on('stateChange', (state: media.AVPlayerState) => {
-        if (this.disposed) return
+        if (this.disposed || this.player !== player) return
         this.state = state
-        if (state === 'initialized') player.prepare().catch(() => { this.state = 'error' })
+        if (state === 'initialized') player.prepare().catch(() => {
+          if (!this.disposed && this.player === player) this.state = 'error'
+        })
         if (state === 'prepared') {
           this.length = player.duration
-          player.play().catch(() => { this.state = 'error' })
+          if (this.wantsPlayback && !this.inBackground) player.play().catch(() => {
+            if (!this.disposed && this.player === player) this.state = 'error'
+          })
+        } else if (state === 'playing' && (!this.wantsPlayback || this.inBackground)) {
+          // The native play operation may complete after the background notification.
+          player.pause().catch(() => {})
         }
       })
       player.url = this.url
     } catch (_) {
-      this.state = 'error'
+      if (!this.disposed) this.state = 'error'
     }
   }
 
   private toggle(): void {
     const player = this.player
-    if (!player) return
-    if (this.state === 'playing') player.pause().catch(() => {})
-    else if (this.state === 'paused' || this.state === 'completed') player.play().catch(() => {})
+    if (!player || this.disposed || this.inBackground) return
+    if (this.state === 'playing') {
+      this.wantsPlayback = false
+      player.pause().catch(() => {})
+    } else if (this.state === 'prepared' || this.state === 'paused' || this.state === 'completed') {
+      this.wantsPlayback = true
+      player.play().catch(() => {})
+    }
   }
 
   build() {

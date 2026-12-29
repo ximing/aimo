@@ -2,7 +2,7 @@ import { api } from '../core/Api';
 import { offline } from '../core/Offline';
 import type { Attachment, Memo } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
-import { DraftFile, memoWrite, voiceText } from './EditorData';
+import { DraftFile, fileRequestId, memoWrite, voiceText } from './EditorData';
 import type { EditorValues, Transcription } from './EditorData';
 
 interface Upload {
@@ -48,7 +48,7 @@ function ensureActive(active: () => boolean): void {
 
 // Keep successful IDs on the draft when later uploads, recognition or the final write fail.
 async function uploadFile(file: DraftFile): Promise<string> {
-  const result = await api.upload<Upload>('/attachments/upload', file.uri, file.name, file.mime);
+  const result = await api.upload<Upload>('/attachments/upload', file.uri, file.name, file.mime, 'file', fileRequestId(file));
   if (!result.attachment?.attachmentId) {
     throw new Error('附件未能上传，请重试');
   }

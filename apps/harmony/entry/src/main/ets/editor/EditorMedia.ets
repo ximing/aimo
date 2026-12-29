@@ -1,7 +1,7 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
-import { media } from '@kit.MediaKit';
+import type { media } from '@kit.MediaKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { storagePath } from './ImportFiles';
 import { DraftFile, fileFromPicker } from './EditorData';
@@ -68,6 +68,20 @@ export async function discardRecording(clip: DraftFile): Promise<void> {
   }
 }
 
+export async function requestMicrophone(context: common.UIAbilityContext): Promise<void> {
+  let granted = false;
+  try {
+    const access = await abilityAccessCtrl.createAtManager()
+      .requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
+    granted = access.authResults[0] === 0;
+  } catch {
+    throw new Error('无法请求麦克风权限');
+  }
+  if (!granted) {
+    throw new Error('未获得麦克风权限，请在系统设置中为 Aimo 开启');
+  }
+}
+
 // One capture per instance. Teardown takes ownership before awaiting native calls,
 // so backgrounding, interruption and user taps cannot close the same fd twice.
 export class VoiceCapture {
@@ -76,30 +90,28 @@ export class VoiceCapture {
   private clip?: DraftFile;
 
   async start(context: common.UIAbilityContext, active: () => boolean, interrupted: () => void): Promise<void> {
-    let granted = false;
-    try {
-      const access = await abilityAccessCtrl.createAtManager()
-        .requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
-      granted = access.authResults[0] === 0;
-    } catch {
-      throw new Error('无法请求麦克风权限');
+    if (!canIUse('SystemCapability.Multimedia.Media.Core') ||
+      !canIUse('SystemCapability.Multimedia.Media.AVRecorder')) {
+      throw new Error('当前设备不支持录音');
     }
-    if (!granted) {
-      throw new Error('未获得麦克风权限，请在系统设置中为 Aimo 开启');
-    }
+    await requestMicrophone(context);
     if (!active()) {
       throw new Error('已取消录音');
     }
-    if (typeof canIUse === 'function' && !canIUse('SystemCapability.Multimedia.Media.AVRecorder')) {
-      throw new Error('当前设备不支持录音');
-    }
-    const name = 'voice-' + Date.now() + '.m4a';
-    const path = storagePath(context.filesDir, name);
-    this.clip = new DraftFile(path, name, 'audio/mp4', '', true);
     try {
+      const kit = await import('@ohos.multimedia.media');
+      if (!active()) {
+        throw new Error('已取消录音');
+      }
+      const name = 'voice-' + Date.now() + '.m4a';
+      const path = storagePath(context.filesDir, name);
+      this.clip = new DraftFile(path, name, 'audio/mp4', '', true);
       this.handle = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
-      const recorder = await media.createAVRecorder();
+      const recorder = await kit.default.createAVRecorder();
       this.recorder = recorder;
+      if (!active()) {
+        throw new Error('已取消录音');
+      }
       recorder.on('error', () => {
         if (this.recorder === recorder) {
           interrupted();
@@ -111,24 +123,33 @@ export class VoiceCapture {
         }
       });
       const config: media.AVRecorderConfig = {
-        audioSourceType: media.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
+        audioSourceType: kit.default.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
         profile: {
           audioBitrate: 64000,
           audioChannels: 1,
-          audioCodec: media.CodecMimeType.AUDIO_AAC,
+          audioCodec: kit.default.CodecMimeType.AUDIO_AAC,
           audioSampleRate: 44100,
-          fileFormat: media.ContainerFormatType.CFT_MPEG_4A
+          fileFormat: kit.default.ContainerFormatType.CFT_MPEG_4A
         },
         url: 'fd://' + this.handle.fd
       };
-      await recorder.prepare(config);
-      if (!active()) {
+      // API 26 only marks the callback overload with the unambiguous microphone permission.
+      await new Promise<void>((resolve, reject) => {
+        recorder.prepare(config, (error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      });
+      if (!active() || this.recorder !== recorder) {
         throw new Error('已取消录音');
       }
       await recorder.start();
     } catch {
       await this.finish(false);
-      throw new Error('录音未能启动，请检查麦克风和存储空间');
+      throw new Error(active() ? '录音未能启动，请检查麦克风和存储空间' : '已取消录音');
     }
   }
 

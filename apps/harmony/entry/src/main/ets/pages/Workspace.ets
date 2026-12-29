@@ -30,11 +30,13 @@ interface CategoryResult {
 }
 
 interface MoveRequest {
+  expectedUpdatedAt: number
   content: string
   categoryId: string | null
 }
 
 interface VisibilityRequest {
+  expectedUpdatedAt: number
   content: string
   isPublic: boolean
 }
@@ -116,6 +118,7 @@ export struct Workspace {
     } catch (_) {}
     this.refreshCards()
     this.findDraft()
+    this.syncPending()
     this.loadCategories()
     this.consumePush()
   }
@@ -128,6 +131,31 @@ export struct Workspace {
 
   private onForeground(): void {
     this.refreshCards(false)
+    this.syncPending()
+  }
+
+  private async syncPending(): Promise<void> {
+    if (!this.active || !offline.pending().some((entry) => entry.state === 'waiting')) return
+    const session = memCache.epoch()
+    try {
+      const count = await offline.sync()
+      if (!this.active || session !== memCache.epoch()) return
+      this.timeline.refreshPending()
+      if (count) this.synced()
+    } catch (_) {
+      if (this.active && session === memCache.epoch()) this.timeline.refreshPending()
+    }
+  }
+
+  private synced(): void {
+    memCache.invalidate('activity')
+    memCache.invalidate('categories')
+    memCache.invalidate('tags')
+    memCache.invalidate('reviews.')
+    memCache.invalidate('highlights.')
+    this.revision++
+    this.loadCategories(true)
+    this.refreshCards(true)
   }
 
   private refreshCards(force: boolean = false): void {
@@ -192,7 +220,9 @@ export struct Workspace {
       }
     }
     try {
+      const session = memCache.epoch()
       const categories = (await api.get<CategoryResult>('/categories')).categories
+      if (!this.active || session !== memCache.epoch()) return
       memCache.set<Category[]>('categories', categories, 300000)
       if (this.active) this.categories = categories
     } catch (_) {}
@@ -325,7 +355,7 @@ export struct Workspace {
     else if (this.editing) this.editor.back()
     else if (this.history.length) this.history = this.history.slice(0, -1)
     else if (this.route === 'settings') this.settings.back()
-    else if (this.route === 'search' && this.discover.closeFilter()) return true
+    else if ((this.route === 'search' || this.route === 'reviews') && this.discover.closeFilter()) return true
     else if (this.route) this.route = ''
     else return this.timeline.closeActions()
     this.consumePush()
@@ -359,24 +389,17 @@ export struct Workspace {
     this.initialShareText = ''
     this.initialShareFiles = []
     this.findDraft()
-    if (saved) {
-      memCache.invalidate('activity')
-      memCache.invalidate('categories')
-      memCache.invalidate('tags')
-      memCache.invalidate('reviews.')
-      memCache.invalidate('highlights.')
-      this.revision++
-      if (saved.pending) {
-        this.history = []
-        this.route = ''
-      } else if (saved.memoId !== this.selected()) {
-        this.open(saved.memoId, !!this.selected())
-      } else {
-        this.detailRevision++
-      }
-      if (!saved.pending) this.discover.patch(saved)
-      this.loadCategories(true)
-      this.refreshCards(true)
+    if (saved?.pending) {
+      this.history = []
+      this.route = ''
+      this.timeline.refreshPending()
+      this.toast('已存本机，待同步')
+      this.syncPending()
+    } else if (saved) {
+      this.synced()
+      if (saved.memoId !== this.selected()) this.open(saved.memoId, !!this.selected())
+      else this.detailRevision++
+      this.discover.patch(saved)
     }
     // Allow ArkUI to remove the closed editor before mounting the next share.
     setTimeout(() => this.consumePush(), 50)
@@ -436,7 +459,7 @@ export struct Workspace {
         const path = '/memos/' + encodeURIComponent(item.memoId)
         const current = await api.get<Memo>(path)
         const nextPublic = !current.isPublic
-        const request: VisibilityRequest = { content: current.content, isPublic: nextPublic }
+        const request: VisibilityRequest = { expectedUpdatedAt: current.updatedAt, content: current.content, isPublic: nextPublic }
         const reply = await api.put<MemoUpdateReply>(path, request)
         const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
           memoId: current.memoId,
@@ -471,7 +494,7 @@ export struct Workspace {
     // The controller requires content on PUT. Refetch first so a stale card cannot overwrite the latest body.
     const path = '/memos/' + encodeURIComponent(item.memoId)
     const current = await api.get<Memo>(path)
-    const request: MoveRequest = { content: current.content, categoryId: categoryId }
+    const request: MoveRequest = { expectedUpdatedAt: current.updatedAt, content: current.content, categoryId: categoryId }
     const reply = await api.put<MemoUpdateReply>(path, request)
     const updated: Memo = reply?.memo && reply.memo.memoId ? reply.memo : {
       memoId: current.memoId,
@@ -870,11 +893,13 @@ export struct Workspace {
         .onClick(() => this.resumeDraft())
       }
       Timeline({
-        controller: this.timeline,
-        onSynced: () => {
-          this.revision++
-          this.refreshCards(true)
+        uid: this.user.uid,
+        onQueued: () => {
+          this.timeline.refreshPending()
+          this.syncPending()
         },
+        controller: this.timeline,
+        onSynced: () => this.synced(),
         onRefreshed: () => this.refreshCards(true),
         compact: !this.layout.split,
         narrowSearch: this.narrowSearch(),
@@ -971,6 +996,7 @@ export struct Workspace {
       } else if (this.route === 'reviews' || this.route === 'insights') {
         ForEach([this.route], (value: string) => {
           Discover({
+            onGraded: () => this.refreshCards(true),
             mode: value, uid: this.user.uid, categories: this.categories, initialFilter: this.filter,
             controller: this.discover,
             onApply: (filter: MemoFilter) => this.apply(filter), onOpen: (id: string) => this.open(id),

@@ -283,7 +283,7 @@ export struct Detail {
           }.width('100%')
         }
 
-        Text(note.content)
+        Text(note.content || '附件笔记')
           .fontSize(16.5)
           .lineHeight(28.5)
           .fontColor($r('app.color.ink'))
@@ -343,7 +343,7 @@ export struct Detail {
                   .height(34)
                   .borderRadius(2)
                   .backgroundColor($r('app.color.accent'))
-                Text(linked.content)
+                Text(linked.content || '附件笔记')
                   .fontSize(14.5)
                   .lineHeight(22)
                   .fontColor($r('app.color.ink'))

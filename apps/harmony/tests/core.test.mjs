@@ -112,17 +112,19 @@ test('only supported media locations and well formed notification IDs are accept
 // Load the production client with in-memory kit implementations, no account or network required.
 const clientSource = source('core/Api').replace(/^import .* from '@kit.*'$/gm, '')
   .replace("'./Protocol'", "'" + protocol + "'")
-const { Client, Unreachable, RequestCanceled, classifyRcpError } = await import(moduleUrl(clientSource + '\nexport {Client}'))
+const { Client, Unreachable, RequestCanceled, classifyRcpError, readStoredSession, readStoredSessionSync } =
+  await import(moduleUrl(clientSource + '\nexport {Client}'))
 const { MemCache } = await import(moduleUrl(source('core/Cache')))
 const imageUtilSource = source('core/ImageUtil').replace(/^import .* from '@kit.*'$/gm, '')
 const { computePhotoScale } = await import(moduleUrl(imageUtilSource))
 
 function setup() {
-  let stored
+  let stored, signedOutFile = false
   const requests = [], sessions = [], closed = [], canceled = [], deleted = [], copied = []
   globalThis.asset = {
     Tag: { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, CONFLICT_RESOLUTION: 5 },
-    Accessibility: { DEVICE_UNLOCKED: 1 }, ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 0 },
+    Accessibility: { DEVICE_POWERED_ON: 0, DEVICE_FIRST_UNLOCKED: 1, DEVICE_UNLOCKED: 2 },
+    ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 0 },
     ErrorCode: { NOT_FOUND: 24000002 },
     query: async () => stored ? [stored] : [], add: async data => { stored = data },
     remove: async () => { stored = undefined }
@@ -134,6 +136,7 @@ function setup() {
   }
   globalThis.fs = {
     OpenMode: {READ_ONLY: 0}, open: async () => ({fd: 12}), close: async () => {},
+    accessSync: path => signedOutFile && path.endsWith('/session-signed-out'),
     copyFile: async (src, to) => copied.push([src, to]), unlink: async file => deleted.push(file)
   }
   const mock = { reply: async () => ({statusCode:200, toString: () => '{"code":0,"data":{"ok":true}}'}) }
@@ -154,7 +157,12 @@ function setup() {
   }
   const client = new Client()
   client.init('/cache', () => { mock.expired = true })
-  return { client, mock, requests, sessions, closed, canceled, deleted, copied }
+  return {
+    client, mock, requests, sessions, closed, canceled, deleted, copied,
+    getStored: () => stored,
+    setStored: value => { stored = value },
+    setSignedOutFile: value => { signedOutFile = value }
+  }
 }
 
 test('session restore, bearer authorization and logout never send credentials on login', async () => {
@@ -217,14 +225,37 @@ test('picker URIs copy into sandbox and clean up while direct sandbox paths uplo
 })
 
 test('bindProfile preserves avatar for fast cold-start restore', async () => {
-  const { client } = setup()
+  const { client, getStored, setSignedOutFile } = setup()
   await client.signIn('fixture')
+  assert.equal(getStored().get(globalThis.asset.Tag.ACCESSIBILITY), globalThis.asset.Accessibility.DEVICE_FIRST_UNLOCKED)
   await client.bindProfile({ uid: 'u1', nickname: 'Alice', email: 'a@example.test', avatar: 'https://m.aimo.plus/ava.png' })
   const next = new Client()
   assert.equal(await next.restore(), true)
   assert.deepEqual(next.restoredUser(), {
     uid: 'u1', nickname: 'Alice', email: 'a@example.test', avatar: 'https://m.aimo.plus/ava.png'
   })
+  assert.deepEqual(await readStoredSession('/files'), {
+    state: 'authenticated',
+    session: { token: 'fixture', uid: 'u1' }
+  })
+  setSignedOutFile(true)
+  assert.deepEqual(await readStoredSession('/files'), { state: 'signed_out' })
+  setSignedOutFile(false)
+  globalThis.asset.query = async () => { throw { code: 24000005 } }
+  assert.deepEqual(await readStoredSession('/files'), { state: 'unavailable' })
+})
+
+test('restore upgrades legacy DEVICE_UNLOCKED sessions to DEVICE_FIRST_UNLOCKED for background widgets', async () => {
+  const { client, getStored, setStored } = setup()
+  const legacy = new Map()
+  legacy.set(globalThis.asset.Tag.SECRET, new TextEncoder().encode(JSON.stringify({
+    token: 'tok', user: { uid: 'u9', nickname: 'Bob', email: 'b@example.test' }
+  })))
+  legacy.set(globalThis.asset.Tag.ACCESSIBILITY, globalThis.asset.Accessibility.DEVICE_UNLOCKED)
+  setStored(legacy)
+  assert.equal(await client.restore(), true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(getStored().get(globalThis.asset.Tag.ACCESSIBILITY), globalThis.asset.Accessibility.DEVICE_FIRST_UNLOCKED)
 })
 
 test('computePhotoScale preserves OCR width on scrolling screenshots while capping normal photos at 2048', () => {
@@ -442,11 +473,13 @@ test('AudioPlayer serializes native ops, ignores stale callbacks, guards createA
     }
   }
   const audioSrc = source('core/AudioPlayer')
+    .replace("import('@ohos.multimedia.media')", 'Promise.resolve({default: media})')
+    .replace("import('@ohos.multimedia.audio')", 'Promise.resolve({default: audio})')
     .replace(/^import .* from '@kit.*'$/gm, '')
     .replace(/^import .* from '\.\/Api'$/gm, 'const api = { get: async () => ({ url: "https://m.aimo.plus/fresh.m4a" }) }')
     .replace(/^import .* from '\.\/Models'$/gm, '')
     .replace("'./Protocol'", "'" + protocol + "'")
-  const { audioPlayer } = await import(moduleUrl(audioSrc))
+  const { audioPlayer } = await import(moduleUrl('const canIUse = () => true\n' + audioSrc))
   try {
     // 1. release() while createAVPlayer() is pending immediately releases the leaked instance.
     let unblockCreate
@@ -491,6 +524,13 @@ test('AudioPlayer serializes native ops, ignores stale callbacks, guards createA
     assert.equal(player.state, 'released')
     assert.equal(created.length, 3)
     assert.equal(maxConcurrentOps, 1)
+    const resumed = created.at(-1)
+    resumed.state = 'playing'
+    resumed.emit('stateChange', 'playing')
+    resumed.emit('audioInterrupt', { hintType: 0 })
+    assert.equal(storage.get('audio.state'), 'playing')
+    resumed.emit('audioInterrupt', { hintType: globalThis.audio.InterruptHint.INTERRUPT_HINT_PAUSE })
+    assert.equal(storage.get('audio.state'), 'paused')
     audioPlayer.release()
     await new Promise(r => setTimeout(r, 10))
   } finally {
@@ -498,4 +538,31 @@ test('AudioPlayer serializes native ops, ignores stale callbacks, guards createA
     globalThis.media = prevMedia
     globalThis.audio = prevAudio
   }
+})
+
+test('the first widget frame respects the same account and logout barrier as asynchronous lookup', async () => {
+  const { client, getStored, setSignedOutFile } = setup()
+  const folder = '/test'
+  asset.querySync = () => getStored() ? [getStored()] : []
+  assert.equal(readStoredSessionSync(folder).state, 'signed_out')
+  await client.signIn('mock')
+  await client.bindProfile({ uid: 'A' })
+  assert.equal(readStoredSessionSync(folder).session.uid, 'A')
+  assert.deepEqual(readStoredSessionSync(folder), await readStoredSession(folder))
+  setSignedOutFile(true)
+  assert.equal(readStoredSessionSync(folder).state, 'signed_out')
+  setSignedOutFile(false)
+  asset.querySync = () => { throw new Error('locked') }
+  assert.equal(readStoredSessionSync(folder).state, 'unavailable')
+})
+
+test('a closed session never silently retries a mutation', async () => {
+  const { client, mock, requests } = setup()
+  await client.signIn('fixture')
+  mock.reply = async () => { throw { code: 1007900993 } }
+  for (const method of ['post', 'put', 'patch', 'delete']) {
+    await assert.rejects(client[method]('/memos'))
+  }
+  await assert.rejects(client.upload('/attachments/upload', '/private/x', 'f', 'image/jpeg'))
+  assert.deepEqual(requests.map(req => req.method), ['POST', 'PUT', 'PATCH', 'DELETE', 'POST'])
 })

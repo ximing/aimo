@@ -2,6 +2,7 @@ import { Memo } from './Models'
 
 export class MemoDataSource implements IDataSource {
   private items: Memo[] = []
+  private ids: Set<string> = new Set<string>()
   private listeners: DataChangeListener[] = []
 
   totalCount(): number {
@@ -30,7 +31,13 @@ export class MemoDataSource implements IDataSource {
   }
 
   reload(next: Memo[]): void {
-    this.items = next.slice()
+    this.ids.clear()
+    this.items = []
+    for (const item of next) {
+      if (this.ids.has(item.memoId)) continue
+      this.ids.add(item.memoId)
+      this.items.push(item)
+    }
     const snapshot = this.listeners.slice()
     snapshot.forEach((listener: DataChangeListener) => {
       listener.onDataReloaded()
@@ -39,11 +46,10 @@ export class MemoDataSource implements IDataSource {
 
   append(added: Memo[]): void {
     if (!added.length) return
-    const seen = new Set<string>(this.items.map((item: Memo) => item.memoId))
     const snapshot = this.listeners.slice()
     for (const item of added) {
-      if (seen.has(item.memoId)) continue
-      seen.add(item.memoId)
+      if (this.ids.has(item.memoId)) continue
+      this.ids.add(item.memoId)
       const index = this.items.length
       this.items.push(item)
       snapshot.forEach((listener: DataChangeListener) => {
@@ -67,6 +73,7 @@ export class MemoDataSource implements IDataSource {
     const index = this.items.findIndex((item: Memo) => item.memoId === memoId)
     if (index < 0) return false
     this.items.splice(index, 1)
+    this.ids.delete(memoId)
     const snapshot = this.listeners.slice()
     snapshot.forEach((listener: DataChangeListener) => {
       listener.onDataDelete(index)

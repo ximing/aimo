@@ -173,10 +173,14 @@ test('unregistering a listener during callback does not skip sibling listeners',
 })
 
 const timelineSrc = source('pages/Timeline')
-const { Timeline, TouchType } = await import(moduleUrl(`
+const { Timeline, TouchType, offline, api, Unreachable } = await import(moduleUrl(`
   const ListScroller = class { closeAllSwipeActions() {} }
-  const MemoFilter = class {}
-  const MemoDataSource = class {}
+  export const offline = { remember() {}, pending: () => [], list: () => [] }
+  export const api = {}
+  export class Unreachable extends Error {}
+  ${dataSourceSrc}
+  ${source('core/Models')}
+  ${source('core/Feed').replace(/^import .*$/gm, '')}
   export const TouchType = { Down: 0, Up: 1, Move: 2, Cancel: 3 }
   ${timelineSrc.split('  @Builder')[0]
     .replace(/^import .*$/gm, '')
@@ -191,6 +195,63 @@ function touch(timeline, type, x, y, fingers = 1, memoId = '') {
     type, touches: type === TouchType.Up ? [] : Array(fingers).fill(point), changedTouches: [point]
   }, memoId)
 }
+
+test('timeline renders filtered local rows before network, refreshes the outbox without a GET and ignores obsolete results', async () => {
+  const timeline = new Timeline()
+  const old = Promise.withResolvers()
+  const current = Promise.withResolvers()
+  const paths = []
+  const drafts = []
+  let syncs = 0
+  offline.pending = () => drafts.slice()
+  offline.sync = async () => { syncs++; return 0 }
+  offline.list = filter => [memo('local-' + filter.categoryId)]
+  api.get = path => { paths.push(path); return paths.length === 1 ? old.promise : current.promise }
+  timeline.filter.categoryId = 'one'
+  timeline.aboutToAppear()
+  assert.equal(timeline.memoSource.getData(0).memoId, 'local-one')
+  drafts.push({state:'waiting'})
+  timeline.controller.refreshPending()
+  assert.equal(timeline.outbox.length, 1)
+  assert.equal(paths.length, 1)
+  timeline.filter.categoryId = 'two'
+  timeline.changed()
+  assert.equal(timeline.memoSource.getData(0).memoId, 'local-two')
+  old.resolve({ items: [memo('obsolete')] })
+  current.resolve({ items: [memo('new'), memo('new')] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(timeline.memoSource.all().map(row => row.memoId), ['new'])
+  assert.equal(syncs, 0)
+  await timeline.load(true, true)
+  assert.equal(syncs, 1)
+  api.get = async () => { throw new Unreachable() }
+  await timeline.load(true)
+  assert.equal(timeline.local, true)
+  assert.equal(timeline.memoSource.getData(0).memoId, 'local-two')
+  timeline.aboutToDisappear()
+})
+
+test('100 pages avoid all full-list snapshots, with IDs kept consistent after remove and reset', async () => {
+  const timeline = new Timeline()
+  let copied = 0
+  const original = timeline.memoSource.all.bind(timeline.memoSource)
+  timeline.memoSource.all = () => { copied++; return original() }
+  let count = 0
+  api.get = async () => ({ items: Array.from({length:20}, () => memo(String(++count))), totalPages:100 })
+  for (let page = 0; page < 100; page++) await timeline.load(page === 0)
+  assert.equal(timeline.itemCount, 2000)
+  timeline.patchMemo(memo('7', {content:'seven'}))
+  assert.equal(timeline.memoSource.getData(6).content, 'seven')
+  timeline.removeMemo('7')
+  assert.equal(timeline.itemCount, 1999)
+  timeline.memoSource.append([memo('7'), memo('8')])
+  assert.equal(timeline.memoSource.totalCount(), 2000)
+  assert.equal(timeline.memoSource.getData(1999).memoId, '7')
+  timeline.memoSource.reload([memo('1'), memo('1')])
+  timeline.memoSource.append([memo('2')])
+  assert.equal(timeline.memoSource.totalCount(), 2)
+  assert.equal(copied, 0)
+})
 
 test('a coalesced left swipe can reveal only its own row and never executes an action', async () => {
   const timeline = new Timeline()

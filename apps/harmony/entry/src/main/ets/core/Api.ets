@@ -41,6 +41,20 @@ interface BoundSession {
   user: User
 }
 
+export interface StoredSession {
+  token: string
+  uid: string
+}
+
+export type StoredSessionState = 'authenticated' | 'signed_out' | 'unavailable'
+
+export interface StoredSessionResult {
+  state: StoredSessionState
+  session?: StoredSession
+}
+
+const SIGNED_OUT_FILE = 'session-signed-out'
+
 function key(): asset.AssetMap {
   const attrs: asset.AssetMap = new Map()
   // An ASCII-only alias avoids depending on the text codec before we have a session.
@@ -49,6 +63,58 @@ function key(): asset.AssetMap {
   for (let i = 0; i < name.length; i++) alias[i] = name.charCodeAt(i)
   attrs.set(asset.Tag.ALIAS, alias)
   return attrs
+}
+
+export function isSessionSignedOut(filesDir: string): boolean {
+  if (!filesDir) return false
+  try {
+    return fs.accessSync(filesDir + '/' + SIGNED_OUT_FILE)
+  } catch (_) {
+    return false
+  }
+}
+
+function storedIdentity(records: asset.AssetMap[]): StoredSessionResult {
+  if (!Array.isArray(records) || !records.length || !(records[0] instanceof Map)) return { state: 'signed_out' }
+  const secret = records[0].get(asset.Tag.SECRET)
+  if (!(secret instanceof Uint8Array) || !secret.length) return { state: 'signed_out' }
+  const saved = util.TextDecoder.create().decodeToString(secret)
+  if (saved.startsWith('{')) {
+    const parsed = JSON.parse(saved) as BoundSession
+    if (!parsed.token || !parsed.user?.uid) return { state: 'signed_out' }
+    return { state: 'authenticated', session: { token: parsed.token, uid: parsed.user.uid } }
+  }
+  return saved ? { state: 'authenticated', session: { token: saved, uid: '' } } : { state: 'signed_out' }
+}
+
+function lookup(): asset.AssetMap {
+  const query = key()
+  query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL)
+  return query
+}
+
+// Form creation must return its first frame synchronously. Never show a cached
+// preview when the key store cannot verify the current account.
+export function readStoredSessionSync(filesDir: string): StoredSessionResult {
+  if (isSessionSignedOut(filesDir)) return { state: 'signed_out' }
+  try {
+    return storedIdentity(asset.querySync(lookup()))
+  } catch (err) {
+    if ((err as BusinessError).code === asset.ErrorCode.NOT_FOUND) return { state: 'signed_out' }
+    return { state: 'unavailable' }
+  }
+}
+
+export async function readStoredSession(filesDir: string): Promise<StoredSessionResult> {
+  if (isSessionSignedOut(filesDir)) return { state: 'signed_out' }
+  try {
+    const records = await asset.query(lookup())
+    if (isSessionSignedOut(filesDir)) return { state: 'signed_out' }
+    return storedIdentity(records)
+  } catch (err) {
+    if ((err as BusinessError).code === asset.ErrorCode.NOT_FOUND) return { state: 'signed_out' }
+    return { state: 'unavailable' }
+  }
 }
 
 class Client {
@@ -150,7 +216,7 @@ class Client {
 
   init(cache: string, expired: () => void, files: string = ''): void {
     this.cache = cache
-    this.signedOut = files ? files + '/session-signed-out' : ''
+    this.signedOut = files ? files + '/' + SIGNED_OUT_FILE : ''
     this.expired = expired
   }
 
@@ -198,6 +264,12 @@ class Client {
         // Sessions created by earlier releases contained only the token.
         this.token = saved
       }
+      if (records[0].get(asset.Tag.ACCESSIBILITY) === asset.Accessibility.DEVICE_UNLOCKED) {
+        // Upgrade older sessions so background widgets can read them after first unlock.
+        this.serialize(async () => {
+          if (generation === this.generation) await this.store(saved)
+        }).catch(() => {})
+      }
       return this.token.length > 0
     } catch (err) {
       if ((err as BusinessError).code === asset.ErrorCode.NOT_FOUND) return false
@@ -237,7 +309,7 @@ class Client {
     try {
       const attrs = key()
       attrs.set(asset.Tag.SECRET, util.TextEncoder.create().encodeInto(token))
-      attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED)
+      attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED)
       attrs.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)
       await asset.add(attrs)
     } catch (_) {
@@ -279,7 +351,8 @@ class Client {
       if (this.session === session) this.consecutiveTimeouts = 0
     } catch (err) {
       const code = err ? (err as BusinessError).code : undefined
-      if (code === 1007900993 && generation === this.generation) {
+      // A closed session cannot prove a mutation did not reach the server.
+      if (code === 1007900993 && method === 'GET' && generation === this.generation) {
         if (this.session === session) this.resetSession()
         session = this.getSession()
         try {
@@ -350,7 +423,8 @@ class Client {
   patch<T>(path: string, body?: Object): Promise<T> { return this.send<T>(path, 'PATCH', body) }
   delete<T>(path: string): Promise<T> { return this.send<T>(path, 'DELETE') }
 
-  async upload<T>(path: string, uri: string, filename: string, mime: string, field: string = 'file'): Promise<T> {
+  async upload<T>(path: string, uri: string, filename: string, mime: string, field: string = 'file',
+    clientRequestId?: string): Promise<T> {
     const generation = this.generation
     const isDirectPath = uri.startsWith('/')
     let uploadPath = uri
@@ -378,6 +452,7 @@ class Client {
       }
       const fields: rcp.MultipartFormFields = {}
       fields[field] = file
+      if (clientRequestId && /^[A-Za-z0-9_.:-]{1,128}$/.test(clientRequestId)) fields['clientRequestId'] = clientRequestId
       return await this.send<T>(path, 'POST', undefined, new rcp.MultipartForm(fields))
     } finally {
       if (tempCopy) {

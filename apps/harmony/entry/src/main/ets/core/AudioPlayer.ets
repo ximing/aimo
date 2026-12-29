@@ -1,10 +1,33 @@
-import { media } from '@kit.MediaKit'
-import { audio } from '@kit.AudioKit'
+import type { media } from '@kit.MediaKit'
+import type { audio } from '@kit.AudioKit'
 import { api } from './Api'
 import { mediaUrl } from './Protocol'
 import type { Attachment } from './Models'
 
 export type AudioState = 'idle' | 'loading' | 'playing' | 'paused' | 'error'
+
+export async function createAudioPlayer(): Promise<media.AVPlayer | undefined> {
+  if (!canIUse('SystemCapability.Multimedia.Media.Core') ||
+    !canIUse('SystemCapability.Multimedia.Media.AVPlayer')) return undefined
+  try {
+    const kit = await import('@ohos.multimedia.media')
+    return await kit.default.createAVPlayer()
+  } catch (_) {
+    // A native allocation failure cannot be fixed by retrying the attachment URL.
+    return undefined
+  }
+}
+
+async function pauseHints(): Promise<audio.InterruptHint[] | undefined> {
+  if (!canIUse('SystemCapability.Multimedia.Audio.Core') ||
+    !canIUse('SystemCapability.Multimedia.Audio.Renderer')) return undefined
+  try {
+    const kit = await import('@ohos.multimedia.audio')
+    return [kit.default.InterruptHint.INTERRUPT_HINT_PAUSE, kit.default.InterruptHint.INTERRUPT_HINT_STOP]
+  } catch (_) {
+    return undefined
+  }
+}
 
 class InlineAudioPlayer {
   private player?: media.AVPlayer = undefined
@@ -18,6 +41,11 @@ class InlineAudioPlayer {
   private instanceGen: number = 0
   private retried: boolean = false
   private retrying: boolean = false
+  private wantsPlayback: boolean = false
+
+  private background(): boolean {
+    return typeof AppStorage.get === 'function' && AppStorage.get<boolean>('appInBackground') === true
+  }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
     const next = this.opQueue.then(task)
@@ -35,11 +63,10 @@ class InlineAudioPlayer {
   private async ensurePlayer(): Promise<media.AVPlayer | undefined> {
     if (this.disposed) return undefined
     if (this.player && this.player.state !== 'released') return this.player
-    if (typeof canIUse === 'function' && !canIUse('SystemCapability.Multimedia.Media.AVPlayer')) {
-      return undefined
-    }
     const gen = this.instanceGen
-    const player = await media.createAVPlayer()
+    const player = await createAudioPlayer()
+    if (!player) return undefined
+    const hints = await pauseHints()
     if (this.disposed || gen !== this.instanceGen) {
       await player.release().catch(() => {})
       return undefined
@@ -59,14 +86,16 @@ class InlineAudioPlayer {
       } else if (avState === 'prepared') {
         this.enqueue(async () => {
           if (this.player !== player || token !== this.token || this.boundToken !== token || this.activeId !== id) return
-          if (player.state !== 'prepared') return
+          if (player.state !== 'prepared' || !this.wantsPlayback || this.background()) return
           await player.play().catch(() => this.handlePlaybackError(token, id))
         }).catch(() => {})
       } else if (avState === 'playing') {
-        this.publish(id, 'playing')
+        if (this.wantsPlayback && !this.background()) this.publish(id, 'playing')
+        else this.pause()
       } else if (avState === 'paused') {
         this.publish(id, 'paused')
       } else if (avState === 'completed') {
+        this.wantsPlayback = false
         this.boundToken = 0
         this.boundId = ''
         this.publish('', 'idle')
@@ -98,8 +127,8 @@ class InlineAudioPlayer {
     })
     player.on('audioInterrupt', (info: audio.InterruptEvent) => {
       if (this.player !== player) return
-      if (info.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
-        info.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+      // Respect the interruption even when its hint enum is unavailable.
+      if (!hints || hints.includes(info.hintType)) {
         this.pause()
       }
     })
@@ -141,6 +170,10 @@ class InlineAudioPlayer {
 
   private handlePlaybackError(token: number, id: string): void {
     if (token === 0 || token !== this.token || !id || this.activeId !== id || this.retrying || this.state === 'error') {
+      return
+    }
+    if (!this.wantsPlayback || this.background()) {
+      this.release()
       return
     }
     if (!this.retried) {
@@ -194,7 +227,7 @@ class InlineAudioPlayer {
   }
 
   async toggle(id: string, url: string): Promise<void> {
-    if (!id) return
+    if (!id || this.background()) return
     if (id === this.activeId && this.state === 'playing') {
       this.pause()
       return
@@ -203,11 +236,13 @@ class InlineAudioPlayer {
       this.stop()
       return
     }
+    this.wantsPlayback = true
     if (id === this.activeId && this.state === 'paused') {
       const token = this.token
       await this.enqueue(async () => {
         const player = this.player
-        if (!player || token !== this.token || this.boundToken !== token || this.activeId !== id) return
+        if (!player || token !== this.token || this.boundToken !== token || this.activeId !== id ||
+          !this.wantsPlayback || this.background()) return
         if (player.state === 'playing') {
           this.publish(id, 'playing')
           return
@@ -215,7 +250,7 @@ class InlineAudioPlayer {
         if (player.state === 'paused') {
           try {
             await player.play()
-            if (token === this.token && this.activeId === id) {
+            if (token === this.token && this.activeId === id && this.wantsPlayback && !this.background()) {
               this.publish(id, 'playing')
             }
           } catch (_) {
@@ -256,7 +291,13 @@ class InlineAudioPlayer {
   }
 
   pause(): void {
-    if (this.state !== 'playing' && this.player?.state !== 'playing') return
+    this.wantsPlayback = false
+    // Revoke creation, prepare and URL refresh work before their callbacks can play.
+    if (this.state === 'loading') {
+      this.release()
+      return
+    }
+    if (this.state !== 'playing' && this.state !== 'paused' && this.player?.state !== 'playing') return
     const token = this.token
     const id = this.activeId
     if (id) this.publish(id, 'paused')
@@ -270,6 +311,7 @@ class InlineAudioPlayer {
   }
 
   stop(): void {
+    this.wantsPlayback = false
     this.token++
     this.boundToken = 0
     this.boundId = ''
@@ -297,6 +339,7 @@ class InlineAudioPlayer {
   }
 
   release(): void {
+    this.wantsPlayback = false
     this.token++
     this.instanceGen++
     this.disposed = true

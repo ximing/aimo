@@ -13,6 +13,7 @@ export class DraftFile {
   id: string;
   owned: boolean;
   taskId: string = '';
+  requestId?: string;
   uploading?: Promise<string>;
   submitting?: Promise<string>;
 
@@ -28,6 +29,18 @@ export class DraftFile {
   static existing(file: Attachment): DraftFile {
     return new DraftFile(mediaUrl(file.url), file.filename, file.type, file.attachmentId);
   }
+}
+
+// The editor and durable queue may both finish an upload after OCR is cancelled.
+// Only expose an opaque ID. The UI key can contain a private file path.
+export function fileRequestId(file: DraftFile): string | undefined {
+  let id = file.requestId;
+  if (!id && file.owned) {
+    const match = /\/aimo-asset-([a-fA-F0-9-]{36})(\.[a-zA-Z0-9]{1,10})?$/.exec(file.uri);
+    if (match) id = match[1];
+  }
+  if (id && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return id;
+  return undefined;
 }
 
 const mimeTypes: Record<string, string> = {
@@ -58,6 +71,8 @@ export interface EditorValues {
 }
 
 export interface MemoWrite {
+  clientRequestId?: string;
+  expectedUpdatedAt?: number;
   content: string;
   source?: string;
   isPublic: boolean;
@@ -77,8 +92,8 @@ export function appendRecognized(content: string, text: string): string {
 }
 
 export function checkDraft(draft: EditorValues): void {
-  if (!draft.content.trim()) {
-    throw new Error('请输入笔记内容');
+  if (!draft.content.trim() && draft.files.length === 0) {
+    throw new Error('请输入笔记内容或添加附件');
   }
   const url = draft.source.trim();
   if (url.length > 500 || (url && !/^https?:\/\/[^\s/?#]+([/?#][^\s]*)?$/i.test(url))) {
@@ -120,6 +135,23 @@ export function memoWrite(draft: EditorValues, original?: Memo): MemoWrite {
     body.relationIds = related;
   }
   return body;
+}
+
+// Match the account's existing vocabulary on device, even without connectivity.
+export function flashTags(content: string, recent: Memo[]): string[] {
+  const tags: string[] = ['语音闪记'];
+  const text = content.toLowerCase();
+  if (!text.trim()) return tags;
+  for (const note of recent) {
+    for (const tag of note.tags || []) {
+      const name = tag.name.trim();
+      if (name.length >= 2 && text.includes(name.toLowerCase()) && !tags.includes(name)) {
+        tags.push(name);
+        if (tags.length >= 4) return tags;
+      }
+    }
+  }
+  return tags;
 }
 
 export interface Transcript {

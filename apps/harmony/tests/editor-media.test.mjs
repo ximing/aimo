@@ -13,10 +13,124 @@ function moduleUrl(source) {
 
 // The recorder lifecycle runs unchanged, with fake device handles and permissions.
 const protocol = moduleUrl(code('core/Protocol'))
-const data = moduleUrl(code('editor/EditorData').replace("'../core/Protocol'", "'" + protocol + "'"))
-const kitBindings = 'export const abilityAccessCtrl = {}, media = {}, fileIo = {}, picker = {}, fileUri = {}, camera = {}, cameraPicker = {}, photoAccessHelper = {};\n'
+
+async function playbackKit(missing = '') {
+  const viewer = code('pages/Viewer').split('  build()')[0]
+    .replace(/^import .*$/gm, '')
+    .replace('struct Recording', 'export class Recording')
+    .replace(/@[A-Z][a-zA-Z]*(?:\('[^']+'\))?\s*/g, '')
+  return import(moduleUrl([
+    'export const media = {}, storage = new Map(), audio = {InterruptHint: {}}',
+    'const canIUse = name => name !== ' + JSON.stringify(missing),
+    'export const api = { calls: 0, async get() { this.calls++ } }',
+    'const AppStorage = {get:key=>storage.get(key),setOrCreate:(key,value)=>storage.set(key,value)}',
+    code('core/AudioPlayer').replace(/^import .*$/gm, '')
+      .replace("import('@ohos.multimedia.media')", 'Promise.resolve({default: media})')
+      .replace("import('@ohos.multimedia.audio')", 'Promise.resolve({default: audio})'),
+    'import {mediaUrl} from "' + protocol + '"',
+    viewer + '}',
+  ].join('\n')))
+}
+
+test('missing player capabilities and native creation errors fail locally in both playback entries', async () => {
+  for (const missing of ['Media.Core', 'Media.AVPlayer', 'throws', 'rejects']) {
+    const kit = await playbackKit('SystemCapability.Multimedia.' + missing)
+    let attempts = 0
+    kit.media.createAVPlayer = () => {
+      attempts++
+      if (missing === 'throws') throw new Error('unavailable')
+      return Promise.reject(new Error('no memory'))
+    }
+    await kit.audioPlayer.toggle('one', 'https://m.aimo.plus/sample.m4a')
+    const recording = new kit.Recording()
+    let refreshed = false
+    recording.onErrorRefresh = () => { refreshed = true }
+    await recording.prepare()
+    assert.equal(attempts, missing.startsWith('Media.') ? 0 : 2)
+    assert.equal(kit.storage.get('audio.state'), 'error')
+    assert.equal(recording.state, 'error')
+    assert.equal(kit.api.calls, 0)
+    assert.equal(refreshed, false)
+  }
+})
+
+test('an interruption still pauses playback without the AudioKit hint enum', async () => {
+  for (const missing of ['Audio.Core', 'Audio.Renderer']) {
+    const kit = await playbackKit('SystemCapability.Multimedia.' + missing)
+    const events = {}
+    let paused = 0
+    const player = {
+      state: 'idle',
+      on(name, callback) { events[name] = callback },
+      async pause() { paused++ }
+    }
+    kit.media.createAVPlayer = async () => player
+    await kit.audioPlayer.toggle('one', 'https://m.aimo.plus/sample.m4a')
+    player.state = 'playing'
+    events.stateChange('playing')
+    events.audioInterrupt({ hintType: 2 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(kit.storage.get('audio.state'), 'paused')
+    assert.equal(paused, 1)
+  }
+})
+
+test('background revokes pending playback in both the timeline and recording viewer until explicit user action', async () => {
+  const kit = await playbackKit()
+  const url = 'https://m.aimo.plus/sample.m4a'
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const events = {}
+  const ops = []
+  const player = {
+    state:'idle', duration:1000,
+    on: (name, fn) => { events[name] = fn },
+    async prepare() { ops.push('prepare') },
+    async play() { ops.push('play') },
+    async pause() { ops.push('pause') },
+    async release() { ops.push('release') },
+  }
+  const change = state => { player.state = state; events.stateChange(state) }
+  kit.media.createAVPlayer = async () => player
+  await kit.audioPlayer.toggle('one', url)
+  change('initialized')
+  await tick()
+  kit.storage.set('appInBackground', true)
+  kit.audioPlayer.pause()
+  change('prepared')
+  await tick()
+  await kit.audioPlayer.toggle('two', url)
+  assert.deepEqual(ops, ['prepare','release'])
+  assert.equal(kit.storage.get('audio.state'), 'idle')
+  kit.storage.set('appInBackground', false)
+  ops.length = 0
+  const recording = new kit.Recording()
+  recording.url = url
+  await recording.prepare()
+  change('initialized')
+  recording.inBackground = true
+  recording.onAppBackground()
+  change('prepared')
+  recording.toggle()
+  recording.inBackground = false
+  await tick()
+  assert.deepEqual(ops, ['prepare'])
+  recording.toggle()
+  assert.deepEqual(ops, ['prepare','play'])
+  // Even if a play request is in progress, a late playing callback must pause it.
+  recording.onAppBackground()
+  change('playing')
+  recording.aboutToDisappear()
+  change('prepared')
+  assert.deepEqual(ops, ['prepare','play','pause','release'])
+})
+
+const data = moduleUrl(code('editor/EditorData')
+  .replace("'../core/Protocol'", "'" + protocol + "'"))
+const kitBindings = 'const canIUse = name => globalThis.canIUse?.(name) ?? true;\n' +
+  'export const abilityAccessCtrl = {}, media = {}, fileIo = {}, picker = {}, fileUri = {}, camera = {}, cameraPicker = {}, photoAccessHelper = {};\n'
 const { VoiceCapture, discardRecording, pickFiles, abilityAccessCtrl, media, fileIo, picker, fileUri } = await import(moduleUrl(
   kitBindings + code('editor/EditorMedia')
+    .replace("import('@ohos.multimedia.media')", 'Promise.resolve({default: media})')
     .replace(/^import .* from '@kit\..*$/gm, '')
     .replace("import { storagePath } from './ImportFiles';", "const storagePath=(dir,name)=>dir+'/'+name;")
     .replace("'./EditorData'", "'" + data + "'")
@@ -35,11 +149,12 @@ function setup(granted = true) {
   const recorder = {
     state: 'idle',
     on(name, fn) { callbacks[name] = fn },
-    async prepare(config) {
+    prepare(config, ready) {
       assert.equal(config.profile.fileFormat, 'm4a')
       assert.equal(config.profile.audioCodec, 'aac')
       assert.equal(config.url, 'fd://8')
       events.push('prepare')
+      ready()
     },
     async start() { events.push('start'); this.state = 'started' },
     async stop() {
@@ -104,18 +219,36 @@ test('microphone interruption saves a paused clip and disposes the recorder', as
 
 test('failed microphone initialization releases the handle and deletes only own recording', async () => {
   const { events, recorder } = setup()
-  recorder.prepare = async () => { throw new Error('prepare failed') }
+  recorder.prepare = (_, ready) => ready(new Error('prepare failed'))
   await assert.rejects(new VoiceCapture().start(context, active, noop), /录音未能启动/)
   assert.deepEqual(events, ['permission', 'open', 'release', 'close', 'unlink'])
 })
 
-test('AVRecorder SysCap guard rejects unsupported devices without opening files', async () => {
-  const { events } = setup()
+test('late microphone preparation after cancellation never starts recording', async () => {
+  const { events, recorder } = setup()
+  let ready
+  let visible = true
+  recorder.prepare = (_, done) => { ready = done }
+  const capture = new VoiceCapture()
+  const starting = capture.start(context, () => visible, noop)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ['permission', 'open'])
+  visible = false
+  ready()
+  await assert.rejects(starting, /已取消录音/)
+  assert.deepEqual(events, ['permission', 'open', 'release', 'close', 'unlink'])
+  assert.equal(await capture.finish(true), undefined)
+})
+
+test('unsupported devices never ask for microphone access or open files', async () => {
   const prevCanIUse = globalThis.canIUse
-  globalThis.canIUse = (cap) => cap !== 'SystemCapability.Multimedia.Media.AVRecorder'
   try {
-    await assert.rejects(new VoiceCapture().start(context, active, noop), /不支持录音/)
-    assert.deepEqual(events, ['permission'])
+    for (const missing of ['Core', 'AVRecorder']) {
+      const { events } = setup()
+      globalThis.canIUse = (cap) => cap !== 'SystemCapability.Multimedia.Media.' + missing
+      await assert.rejects(new VoiceCapture().start(context, active, noop), /不支持录音/)
+      assert.deepEqual(events, [])
+    }
   } finally {
     if (prevCanIUse === undefined) delete globalThis.canIUse
     else globalThis.canIUse = prevCanIUse

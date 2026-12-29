@@ -199,9 +199,101 @@ test('ReviewDataSource supports reload, in-place memo patching, and deletion not
 
 test('Highlights caches daily recommendations and on-this-day for 5 minutes with force bypass on retry', () => {
   const highlightsSrc = readFileSync(new URL('../entry/src/main/ets/discover/Highlights.ets', import.meta.url), 'utf8')
-  assert.match(highlightsSrc, /'highlights\.picks'/)
-  assert.match(highlightsSrc, /'highlights\.history'/)
-  assert.match(highlightsSrc, /memCache\.set<FeaturedNote\[\]>\(cacheKey,\s*notes,\s*300000\)/)
+  const featuredSrc = readFileSync(new URL('../entry/src/main/ets/discover/Featured.ets', import.meta.url), 'utf8')
+  assert.match(highlightsSrc, /await featuredNotes\(old, force\)/)
+  assert.match(featuredSrc, /'highlights\.picks'/)
+  assert.match(featuredSrc, /'highlights\.history'/)
+  assert.match(featuredSrc, /memCache\.set<FeaturedNote\[\]>\(cacheKey,\s*notes,\s*300000, epoch\)/)
   assert.match(highlightsSrc, /this\.load\(false,\s*true\)/)
   assert.match(highlightsSrc, /this\.load\(true,\s*true\)/)
+})
+
+async function reviewsFixture() {
+  const cache = readFileSync(new URL('../entry/src/main/ets/core/Cache.ets', import.meta.url), 'utf8')
+  const reviews = discoverSrc.slice(0, discoverSrc.indexOf('  private jump()'))
+    .replace(/^import .*$/gm, '')
+    .replace(/^@Component$/gm, '')
+    .replace(/@(Prop|State|Watch)(\('[^']+'\))?\s+/g, '')
+    .replace('struct Reviews {', 'export class Reviews {') + '\n}'
+  const script = stripTypeScriptTypes([source, cache, reviews, 'export const api = {}'].join('\n'))
+  return import('data:text/javascript;base64,' + Buffer.from(script).toString('base64') + '#' + crypto.randomUUID())
+}
+
+for (const uid of ['a', 'b']) {
+  test('late review hydration cannot populate a new session for ' + uid + ' or query more details', async () => {
+    const { Reviews, memCache, api } = await reviewsFixture()
+    const day = dayKey()
+    const deferred = Promise.withResolvers()
+    let details = 0
+    const cards = Array.from({ length: 9 }, (_, i) => ({
+      memoId: 'm' + i, content: 'old-preview-' + i, status: 'pending', memo: null
+    }))
+    api.get = path => {
+      if (!path.startsWith('/memos/')) return { cards }
+      details++
+      return deferred.promise
+    }
+    memCache.setOwner('a')
+    const previous = new Reviews()
+    const pending = previous.load(day)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(details, 4)
+    // Deliberately keep the old component alive through the switch.
+    memCache.clear()
+    memCache.setOwner(uid)
+    deferred.reject(new Error('unavailable'))
+    await pending
+    assert.equal(details, 4)
+    assert.equal(previous.reviewSource.totalCount(), 0)
+    let lists = 0
+    api.get = async () => { lists++; return { cards: [] } }
+    const current = new Reviews()
+    await current.load(day)
+    await current.load(day)
+    assert.equal(lists, 1)
+    assert.equal(current.reviewSource.totalCount(), 0)
+  })
+}
+
+test('closing Reviews during hydration never caches rows, current session can still use legacy previews', async () => {
+  const { Reviews, memCache, api } = await reviewsFixture()
+  memCache.setOwner('owner')
+  const deferred = Promise.withResolvers()
+  const day = dayKey()
+  const old = new Reviews()
+  let lists = 0
+  api.get = path => {
+    if (path.startsWith('/memos/')) return deferred.promise
+    lists++
+    return { cards: [{ memoId: 'a', content: 'preview-' + lists, memo: null }] }
+  }
+  const pending = old.load(day)
+  await new Promise(resolve => setImmediate(resolve))
+  old.aboutToDisappear()
+  deferred.reject(new Error('missing details'))
+  await pending
+  const fresh = new Reviews()
+  await fresh.load(day)
+  assert.equal(lists, 2)
+  assert.equal(fresh.reviewSource.getData(0).memo.content, 'preview-2')
+})
+
+test('memory cache evicts least recently used entries, sweeps expired keys and rejects obsolete writes', async () => {
+  const { memCache } = await reviewsFixture()
+  memCache.setOwner('a')
+  const epoch = memCache.epoch()
+  for (let i = 0; i < 48; ++i) memCache.set('r' + i, i, 60000, epoch)
+  assert.equal(memCache.get('r0'), 0)
+  memCache.set('r48', 48, 60000, epoch)
+  assert.equal(memCache.get('r1'), undefined)
+  assert.equal(memCache.get('r0'), 0)
+  memCache.set('short', true, 1, epoch)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  memCache.set('next', true, 60000, epoch)
+  assert.equal(memCache.store.has('short'), false)
+  memCache.clear()
+  memCache.setOwner('a')
+  memCache.set('same-key', 'fresh', 60000)
+  memCache.set('same-key', 'old', 60000, epoch)
+  assert.equal(memCache.get('same-key'), 'fresh')
 })

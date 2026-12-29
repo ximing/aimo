@@ -4,17 +4,7 @@ import { ActivityData, ActivityDay, ActivityGrid, activityGrid, dayKey } from '.
 import { HeatmapSkeleton, HighlightsSkeleton, SkeletonBar } from '../design/Skeleton'
 import { ARadius, AType } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
-
-interface FeaturedNote {
-  memoId: string
-  content: string
-  createdAt: number
-  year?: number
-}
-
-interface FeaturedList {
-  items: FeaturedNote[]
-}
+import { FeaturedNote, featuredNotes } from './Featured'
 
 @Component
 export struct Highlights {
@@ -30,6 +20,7 @@ export struct Highlights {
 
   aboutToAppear(): void {
     this.disposed = false
+    this.pending = 0
     this.load(false)
     this.load(true)
   }
@@ -41,26 +32,12 @@ export struct Highlights {
 
   private async load(old: boolean, force: boolean = false): Promise<void> {
     const req = this.generation
-    const cacheKey = old ? 'highlights.history' : 'highlights.picks'
-    if (!force) {
-      const cached = memCache.get<FeaturedNote[]>(cacheKey)
-      if (cached) {
-        if (old) {
-          this.history = cached
-          this.historyFailed = false
-        } else {
-          this.picks = cached
-          this.picksFailed = false
-        }
-        return
-      }
-    }
+    const epoch = memCache.epoch()
+    const day = dayKey()
     this.pending++
     try {
-      const path = old ? '/insights/on-this-day' : '/insights/daily-recommendations'
-      const notes = (await api.get<FeaturedList>(path)).items
-      memCache.set<FeaturedNote[]>(cacheKey, notes, 300000)
-      if (this.disposed || req !== this.generation) return
+      const notes = await featuredNotes(old, force)
+      if (this.disposed || req !== this.generation || epoch !== memCache.epoch() || day !== dayKey()) return
       if (old) {
         this.history = notes
         this.historyFailed = false
@@ -215,6 +192,7 @@ export struct Activity {
 
   private async load(force: boolean = false): Promise<void> {
     const req = ++this.generation
+    const epoch = memCache.epoch()
     if (!force) {
       const cached = memCache.get<ActivityGrid>('activity.90')
       if (cached) {
@@ -226,9 +204,9 @@ export struct Activity {
     this.failed = false
     try {
       const data = await api.get<ActivityData>('/insights/activity?days=90')
+      if (this.disposed || req !== this.generation || epoch !== memCache.epoch()) return
       const grid = activityGrid(data)
-      memCache.set<ActivityGrid>('activity.90', grid, 5 * 60 * 1000)
-      if (this.disposed || req !== this.generation) return
+      memCache.set<ActivityGrid>('activity.90', grid, 5 * 60 * 1000, epoch)
       this.grid = grid
     } catch {
       if (this.disposed || req !== this.generation) return

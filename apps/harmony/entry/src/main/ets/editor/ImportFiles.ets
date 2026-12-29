@@ -35,8 +35,18 @@ export function isManaged(path: string): boolean {
 
 export function disposeImport(file: DraftFile): void {
   if (!file.owned || !isManaged(file.uri)) return;
+  const uri = file.uri;
+  if (file.uploading) {
+    // A cancelled recognition can still be reading this file after queue handoff.
+    file.uploading.then(() => unlinkImport(uri), () => unlinkImport(uri));
+    return;
+  }
+  unlinkImport(uri);
+}
+
+function unlinkImport(uri: string): void {
   try {
-    fs.unlinkSync(file.uri);
+    fs.unlinkSync(uri);
   } catch {
     // The user may already have cleared local data.
   }

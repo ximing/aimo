@@ -11,6 +11,7 @@ const storage = new LocalStorage()
 @Entry(storage)
 @Component
 struct AimoDaily {
+  @LocalStorageProp('due') due: string = ''
   @LocalStorageProp('today') today: string = ''
   @LocalStorageProp('dim') dim: number = 3
   @LocalStorageProp('synced') synced: boolean = false
@@ -18,8 +19,17 @@ struct AimoDaily {
   @LocalStorageProp('pickId') pickId: string = ''
   @LocalStorageProp('history') history: string = '—'
   @LocalStorageProp('historyId') historyId: string = ''
-  @LocalStorageProp('pickNotes') pickNotes: CardNote[] = []
-  @LocalStorageProp('historyNotes') historyNotes: CardNote[] = []
+  @LocalStorageProp('pickNotes') @Watch('onNotesChanged') pickNotes: CardNote[] = []
+  @LocalStorageProp('historyNotes') @Watch('onNotesChanged') historyNotes: CardNote[] = []
+  @State private currentIndex: number = 0
+  private readonly swiperController: SwiperController = new SwiperController()
+
+  private onNotesChanged(): void {
+    const total = this.carouselNotes().length
+    if (this.currentIndex >= total) {
+      this.currentIndex = 0
+    }
+  }
 
   private open(target: string, memoId: string = ''): void {
     postCardAction(this, {
@@ -37,14 +47,23 @@ struct AimoDaily {
     return this.historyNotes[0] || this.pickNotes[0]
   }
 
-  private wideNotes(): CardNote[] {
+  private carouselNotes(): CardNote[] {
     const list: CardNote[] = []
-    if (this.pickNotes[0] && this.historyNotes[0]) {
-      list.push(this.pickNotes[0], this.historyNotes[0])
-      return list
+    const seen: Record<string, boolean> = {}
+    const maxLen = Math.max(this.historyNotes.length, this.pickNotes.length)
+    for (let i = 0; i < maxLen; i++) {
+      const h = this.historyNotes[i]
+      if (h && !seen[h.id]) {
+        seen[h.id] = true
+        list.push(h)
+      }
+      const p = this.pickNotes[i]
+      if (p && !seen[p.id]) {
+        seen[p.id] = true
+        list.push(p)
+      }
     }
-    const merged = this.historyNotes.concat(this.pickNotes)
-    return merged.slice(0, 2)
+    return list
   }
 
   private largeNotes(): CardNote[] {
@@ -59,6 +78,11 @@ struct AimoDaily {
       list.push(item)
     }
     return list
+  }
+
+  private activeIndex(total: number): number {
+    if (total <= 0) return 0
+    return this.currentIndex >= total ? 0 : this.currentIndex
   }
 
   @Builder
@@ -83,8 +107,8 @@ struct AimoDaily {
       }.width('100%').alignItems(VerticalAlign.Center)
 
       Text(note.text)
-        .fontSize(this.dim === 2 ? 13 : 12.5)
-        .lineHeight(this.dim === 2 ? 18.5 : 18)
+        .fontSize(this.dim === 2 ? 13 : 13)
+        .lineHeight(this.dim === 2 ? 18.5 : 19)
         .fontColor($r('app.color.ink'))
         .maxLines(lines)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -92,7 +116,7 @@ struct AimoDaily {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+    .padding({ left: 11, right: 11, top: 9, bottom: 9 })
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Start)
     .backgroundColor($r('app.color.paper'))
@@ -102,11 +126,49 @@ struct AimoDaily {
   }
 
   @Builder
-  private header() {
+  private carouselPager(total: number) {
+    Row({ space: 1 }) {
+      Stack() {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(11)
+          .fontColor([$r('app.color.muted')])
+      }
+      .width(22)
+      .height(24)
+      .borderRadius(12)
+      .accessibilityText('上一条')
+      .onClick(() => { this.swiperController.showPrevious() })
+
+      Text(String(this.activeIndex(total) + 1) + '/' + String(total))
+        .fontSize(10.5)
+        .fontColor($r('app.color.muted'))
+        .maxLines(1)
+
+      Stack() {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(11)
+          .fontColor([$r('app.color.muted')])
+      }
+      .width(22)
+      .height(24)
+      .borderRadius(12)
+      .accessibilityText('下一条')
+      .onClick(() => { this.swiperController.showNext() })
+    }
+    .height(26)
+    .padding({ left: 2, right: 2 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.paper'))
+    .borderRadius(13)
+    .border({ width: 0.6, color: $r('app.color.line') })
+  }
+
+  @Builder
+  private header(carouselTotal: number) {
     Row({ space: 6 }) {
       Row({ space: 5 }) {
         Image($r('app.media.logo')).width(18).height(18).borderRadius(5)
-        Text('每日回顾')
+        Text(this.due ? '复习 ' + this.due + ' 张' : '每日回顾')
           .fontColor($r('app.color.ink'))
           .fontWeight(FontWeight.Bold)
           .fontSize(13.5)
@@ -122,7 +184,11 @@ struct AimoDaily {
       }
       .layoutWeight(1)
       .alignItems(VerticalAlign.Center)
-      .onClick(() => { this.open('insights') })
+      .onClick(() => { this.open(this.due ? 'review' : 'insights') })
+
+      if (this.dim === 3 && this.synced && carouselTotal > 1) {
+        this.carouselPager(carouselTotal)
+      }
 
       if (this.dim === 2) {
         Stack() {
@@ -188,7 +254,7 @@ struct AimoDaily {
 
   build() {
     Column({ space: 8 }) {
-      this.header()
+      this.header(this.carouselNotes().length)
 
       if (!this.synced) {
         this.placeholder('打开 Aimo 查看', '每日推荐与往年今日')
@@ -209,13 +275,22 @@ struct AimoDaily {
           }, (note: CardNote) => note.kind + ':' + note.id)
         }.width('100%').layoutWeight(1)
       } else {
-        Row({ space: 8 }) {
-          ForEach(this.wideNotes(), (note: CardNote) => {
+        Swiper(this.swiperController) {
+          ForEach(this.carouselNotes(), (note: CardNote) => {
             Column() {
               this.noteTile(note, 3)
-            }.layoutWeight(1).height('100%')
+            }.width('100%').height('100%')
           }, (note: CardNote) => note.kind + ':' + note.id)
-        }.width('100%').layoutWeight(1)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .vertical(true)
+        .autoPlay(this.carouselNotes().length > 1)
+        .interval(6000)
+        .loop(this.carouselNotes().length > 1)
+        .disableSwipe(false)
+        .indicator(false)
+        .onChange((index: number) => { this.currentIndex = index })
       }
     }
     .width('100%')

@@ -1,10 +1,11 @@
 import { api, Unreachable } from '../core/Api'
 import { memCache } from '../core/Cache'
 import { offline, PendingNote } from '../core/Offline'
-import { stamp, appendPage, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
+import { stamp, canLoad, filterLabel, memoListPath, currentTagNames } from '../core/Feed'
 import { MemoDataSource } from '../core/MemoDataSource'
 import { Memo, MemoFilter, MemoPage, Category, Attachment, Tag } from '../core/Models'
 import { errorText } from '../core/Protocol'
+import { FlashButton } from '../components/FlashButton'
 import { MemoCard } from '../components/MemoCard'
 import { Highlights } from '../discover/Highlights'
 import { TimelineSkeleton } from '../design/Skeleton'
@@ -20,6 +21,7 @@ const SWIPE_SLOP = 12
 const REVEAL_DISTANCE = 70 // Half the width of the two actions and their spacing.
 
 export class TimelineController {
+  refreshPending: () => void = () => {}
   patch: (memo: Memo) => void = () => {}
   remove: (memoId: string) => void = () => {}
   closeActions: () => boolean = () => false
@@ -57,6 +59,8 @@ export function cardReuseId(item: Memo): string {
 
 @Component
 export struct Timeline {
+  @Prop uid: string = ''
+  onQueued: () => void = () => {}
   @Prop selected: string = ''
   @Prop @Watch('rebuildCategories') categories: Category[] = []
   @Prop filter: MemoFilter = new MemoFilter()
@@ -80,7 +84,6 @@ export struct Timeline {
   onAction: (name: string, item: Memo) => void = () => {}
   onMedia: (files: Attachment[], index: number) => void = () => {}
   private memoSource: MemoDataSource = new MemoDataSource()
-  private items: Memo[] = []
   @State private itemCount: number = 0
   @State private total: number = 0
   @State private loading: boolean = false
@@ -113,6 +116,7 @@ export struct Timeline {
     this.controller.patch = (memo: Memo) => this.patchMemo(memo)
     this.controller.remove = (memoId: string) => this.removeMemo(memoId)
     this.controller.closeActions = () => this.closeActions()
+    this.controller.refreshPending = () => this.refreshPending()
     this.changed()
   }
 
@@ -122,6 +126,7 @@ export struct Timeline {
     this.controller.patch = () => {}
     this.controller.remove = () => {}
     this.controller.closeActions = () => false
+    this.controller.refreshPending = () => {}
   }
 
   private closeActions(): boolean {
@@ -185,15 +190,11 @@ export struct Timeline {
   }
 
   private patchMemo(memo: Memo): void {
-    if (this.memoSource.update(memo)) {
-      this.items = this.memoSource.all()
-      this.itemCount = this.memoSource.totalCount()
-    }
+    this.memoSource.update(memo)
   }
 
   private removeMemo(memoId: string): void {
     if (this.memoSource.remove(memoId)) {
-      this.items = this.memoSource.all()
       this.itemCount = this.memoSource.totalCount()
       this.total = Math.max(0, this.total - 1)
     }
@@ -203,15 +204,27 @@ export struct Timeline {
     this.resetSwipe()
     const current = memoListPath(this.filter, 1)
     if (current !== this.current) {
-      this.memoSource.reload([])
-      this.items = []
-      this.itemCount = 0
-      this.total = 0
+      // Workspace mounts only after opening the current account's offline store.
+      // Render one matching page immediately, then replace it with the cloud page.
+      this.showCached(true)
       this.current = current
       if (this.page > 0) this.scroll.scrollEdge(Edge.Top)
     }
-    this.outbox = offline.pending()
+    this.refreshPending()
     this.load(true)
+  }
+
+  private showCached(preview: boolean): void {
+    const cached = offline.list(this.filter)
+    this.memoSource.reload(preview ? cached.slice(0, 20) : cached)
+    this.itemCount = this.memoSource.totalCount()
+    this.total = this.itemCount
+  }
+
+  private refreshPending(): void {
+    if (this.closed) return
+    this.outbox = offline.pending()
+    if (!this.outbox.length) this.expanded = false
   }
 
   private toast(message: string): void {
@@ -226,8 +239,7 @@ export struct Timeline {
     try {
       const count = note ? (await offline.confirm(note.key, note.state) ? 1 : 0) : await offline.sync()
       if (this.closed) return
-      this.outbox = offline.pending()
-      if (!this.outbox.length) this.expanded = false
+      this.refreshPending()
       if (count) {
         this.toast('已同步 ' + count + ' 条笔记')
         this.onSynced?.()
@@ -237,7 +249,7 @@ export struct Timeline {
     } catch (err) {
       this.toast(errorText(err as Error))
     } finally {
-      this.syncing = false
+      if (!this.closed) this.syncing = false
     }
   }
 
@@ -260,18 +272,24 @@ export struct Timeline {
           this.sync(note)
           return
         }
-        try {
-          offline.discard(note.key)
-          this.outbox = offline.pending()
-          if (this.outbox.length === 0) this.expanded = false
-        } catch (err) {
-          this.toast(errorText(err as Error))
-        }
+        this.discard(note.key)
       } }
     })
   }
 
-  private async load(reset: boolean): Promise<void> {
+  private async discard(key: string): Promise<void> {
+    this.syncing = true
+    try {
+      await offline.discard(key)
+      this.refreshPending()
+    } catch (err) {
+      this.toast(errorText(err as Error))
+    } finally {
+      if (!this.closed) this.syncing = false
+    }
+  }
+
+  private async load(reset: boolean, syncPending: boolean = false): Promise<void> {
     if (!reset && (this.loading || !this.more)) return
     const generation = ++this.generation
     if (reset) {
@@ -294,20 +312,10 @@ export struct Timeline {
       this.local = false
       offline.remember(result.items)
       if (reset) {
-        const nextItems = appendPage([], result)
-        this.memoSource.reload(nextItems)
+        this.memoSource.reload(result.items)
       } else {
-        const seen = new Set<string>(this.memoSource.all().map((memo: Memo) => memo.memoId))
-        const added: Memo[] = []
-        result.items.forEach((memo: Memo) => {
-          if (!seen.has(memo.memoId)) {
-            seen.add(memo.memoId)
-            added.push(memo)
-          }
-        })
-        this.memoSource.append(added)
+        this.memoSource.append(result.items)
       }
-      this.items = this.memoSource.all()
       this.itemCount = this.memoSource.totalCount()
       this.page = next
       this.total = result.pagination?.total ?? result.total ?? this.itemCount
@@ -317,18 +325,12 @@ export struct Timeline {
         this.highlightId++
         this.onRefreshed?.()
       }
-      if (reset && this.outbox.some((entry: PendingNote) => entry.state === 'waiting')) this.sync()
+      if (syncPending && this.outbox.some((entry: PendingNote) => entry.state === 'waiting')) this.sync()
     } catch (err) {
       if (generation !== this.generation) return
       if (err instanceof Unreachable) {
         this.local = true
-        if (reset) {
-          const cached = offline.list(this.filter)
-          this.memoSource.reload(cached)
-          this.items = this.memoSource.all()
-          this.itemCount = this.memoSource.totalCount()
-          this.total = this.itemCount
-        }
+        if (reset) this.showCached(false)
         this.more = false
       } else {
         this.error = errorText(err as Error)
@@ -372,7 +374,7 @@ export struct Timeline {
         Text(stamp(note.created)).fontSize(11.5).fontColor($r('app.color.muted'))
       }.width('100%')
 
-      Text(note.values.content)
+      Text(note.values.content || '附件笔记')
         .fontSize(AType.body)
         .lineHeight(23)
         .fontColor($r('app.color.ink'))
@@ -481,7 +483,7 @@ export struct Timeline {
             .border({ width: 0.8, color: $r('app.color.line') })
             .onClick(() => {
               this.expanded = this.outbox.length > 0
-              this.load(true)
+              this.load(true, true)
             })
         }
       }
@@ -613,7 +615,7 @@ export struct Timeline {
     Row({ space: 2 }) {
       this.tool($r('sys.symbol.picture'), '插入图片或视频', 'image')
       this.tool($r('sys.symbol.character_viewfinder'), '识别图片文字', 'ocr')
-      this.tool($r('sys.symbol.mic'), '语音笔记', 'voice')
+      FlashButton({ uid: this.uid, onTap: () => this.onCreate('voice'), onQueued: () => this.onQueued() })
       Blank()
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 6 }) {
@@ -815,7 +817,7 @@ export struct Timeline {
         .width('100%')
         .height('100%')
         .padding({ left: 12, right: 12 })
-        .onRefreshing(() => this.load(true))
+        .onRefreshing(() => this.load(true, true))
 
         if (this.top) {
           Row() {

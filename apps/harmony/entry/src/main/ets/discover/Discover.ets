@@ -8,6 +8,7 @@ import { Attachment, Category, Memo, MemoFilter, MemoPage } from '../core/Models
 import { cardReuseId } from '../pages/Timeline'
 import { dayKey, midnight, remember, reviewPath, reviewTime, shiftDay, vectorRequest } from './Discovery'
 import { copyFilter, FilterOptions } from './FilterOptions'
+import { Practice } from './Practice'
 import { Insights } from './Highlights'
 import { TimelineSkeleton } from '../design/Skeleton'
 import { EmptyState, IconBtn } from '../design/UiKit'
@@ -135,7 +136,7 @@ async function hydrate(card: ReviewCard, index: number): Promise<ReviewItem> {
   }
 }
 
-async function hydrateAll(cards: ReviewCard[], concurrency: number = 4): Promise<ReviewItem[]> {
+async function hydrateAll(cards: ReviewCard[], active: () => boolean, concurrency: number = 4): Promise<ReviewItem[]> {
   if (!cards.length) {
     return []
   }
@@ -148,7 +149,7 @@ async function hydrateAll(cards: ReviewCard[], concurrency: number = 4): Promise
   const workers: Promise<void>[] = []
   for (let i = 0; i < workerCount; i++) {
     workers.push((async (): Promise<void> => {
-      while (cursor < cards.length) {
+      while (cursor < cards.length && active()) {
         const idx = cursor++
         results[idx] = await hydrate(cards[idx], idx)
       }
@@ -167,6 +168,7 @@ async function hydrateAll(cards: ReviewCard[], concurrency: number = 4): Promise
 
 @Component
 struct Reviews {
+  onPractice: () => void = () => {}
   @Prop @Watch('rebuildCategories') categories: Category[] = []
   controller: DiscoverController = new DiscoverController()
   onOpen: (memoId: string) => void = () => {}
@@ -239,7 +241,9 @@ struct Reviews {
     const targetDay = value > today ? today : value
     const sameDay = targetDay === this.day
     this.day = targetDay
-    const cacheKey = 'reviews.' + this.day
+    const epoch = memCache.epoch()
+    const active = (): boolean => request === this.request && epoch === memCache.epoch()
+    const cacheKey = 'reviews.' + epoch + '.' + targetDay
     if (!force) {
       const cached = memCache.get<ReviewItem[]>(cacheKey)
       if (cached) {
@@ -256,22 +260,17 @@ struct Reviews {
       this.applyRows([])
     }
     try {
-      const reply = await api.get<ReviewData>(reviewPath(this.day, today))
-      if (request !== this.request) {
-        return
-      }
-      const rows = await hydrateAll(reply.cards, 4)
-      const ttl = this.day === today ? 60 * 1000 : 10 * 60 * 1000
-      memCache.set<ReviewItem[]>(cacheKey, rows, ttl)
-      if (request === this.request) {
-        this.applyRows(rows)
-      }
+      const reply = await api.get<ReviewData>(reviewPath(targetDay, today))
+      if (!active()) return
+      const rows = await hydrateAll(reply.cards, active)
+      if (!active()) return
+      const ttl = targetDay === today ? 60 * 1000 : 10 * 60 * 1000
+      memCache.set<ReviewItem[]>(cacheKey, rows, ttl, epoch)
+      this.applyRows(rows)
     } catch {
-      if (request === this.request) {
-        this.failed = true
-      }
+      if (active()) this.failed = true
     } finally {
-      if (request === this.request) {
+      if (active()) {
         this.loading = false
         this.refreshing = false
       }
@@ -366,6 +365,11 @@ struct Reviews {
       .borderRadius(ARadius.lg)
       .border({ width: 0.8, color: $r('app.color.line') })
 
+      if (this.day === dayKey()) {
+        Button('开始今日复习', { type: ButtonType.Capsule })
+          .width('100%').height(44).fontSize(15).fontWeight(FontWeight.Medium)
+          .backgroundColor($r('app.color.accent')).onClick(() => this.onPractice())
+      }
       Refresh({ refreshing: $$this.refreshing }) {
         List({ space: 12 }) {
           ListItemGroup({ footer: this.reviewFooter(), space: 12 }) {
@@ -927,6 +931,15 @@ struct SearchPanel {
 
 @Component
 export struct Discover {
+  @State private practicing: boolean = false
+  onGraded: () => void = () => {}
+
+  private closePractice(): boolean {
+    if (!this.practicing) return false
+    this.practicing = false
+    return true
+  }
+
   mode: string = 'search'
   @Prop rail: boolean = false
   @Prop narrowSearch: boolean = false
@@ -954,7 +967,7 @@ export struct Discover {
     }
     this.boundPatch = patch
     this.boundRemove = remove
-    this.controller.closeFilter = () => this.childController.closeFilter()
+    this.controller.closeFilter = () => this.closePractice() || this.childController.closeFilter()
     this.controller.patch = patch
     this.controller.remove = remove
   }
@@ -987,9 +1000,9 @@ export struct Discover {
             glyph: $r('sys.symbol.chevron_left'),
             label: '返回',
             tint: $r('app.color.ink'),
-            tap: () => this.onBack()
+            tap: () => { if (!this.closePractice()) this.onBack() }
           })
-          Text(this.title())
+          Text(this.practicing ? '今日复习' : this.title())
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.ink'))
@@ -1005,8 +1018,12 @@ export struct Discover {
       Column() {
         if (this.mode === 'filter') {
           FilterOptions({ initialFilter: this.initialFilter, onApply: this.onApply })
+        } else if (this.mode === 'reviews' && this.practicing) {
+          Practice({ uid: this.uid, onMedia: this.onMedia, onGraded: this.onGraded,
+            onClose: () => { this.closePractice() } })
         } else if (this.mode === 'reviews') {
           Reviews({
+            onPractice: () => { this.practicing = true },
             categories: this.categories,
             controller: this.childController,
             onOpen: this.onOpen,
