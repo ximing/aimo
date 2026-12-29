@@ -7,6 +7,7 @@ import { CategoryService } from '../../services/category.service.js';
 import { MemoService } from '../../services/memo.service.js';
 import { UserService } from '../../services/user.service.js';
 import { logger } from '../../utils/logger.js';
+import { MemoInputError } from '../../utils/memo-input.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 
 import type { CreateMemoDto } from '@aimo/dto';
@@ -43,8 +44,8 @@ export class MemoBAController {
         return ResponseUtility.error(ErrorCode.NOT_FOUND, 'User not found');
       }
 
-      if (!memoData.content) {
-        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Content is required');
+      if (typeof memoData.content !== 'string') {
+        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, '无效的笔记内容');
       }
 
       let resolvedCategoryId = memoData.categoryId;
@@ -104,6 +105,9 @@ export class MemoBAController {
         memo,
       });
     } catch (error) {
+      if (error instanceof MemoInputError) {
+        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, error.message);
+      }
       logger.error('Create memo by BA error:', error);
       return ResponseUtility.error(ErrorCode.DB_ERROR);
     }

@@ -8,6 +8,7 @@ import { withTransaction } from '../db/transaction.js';
 import { generateTypeId } from '../utils/id.js';
 import { lanceStringLiteral } from '../utils/lance-string.js';
 import { logger } from '../utils/logger.js';
+import { MemoInputError } from '../utils/memo-input.js';
 import { toStringList } from '../utils/arrow.js';
 import {
   duplicateEntry,
@@ -148,6 +149,25 @@ export class MemoService {
     }
   }
 
+  private async memoFiles(uid: string, content: string, ids: string[] = []): Promise<AttachmentDto[]> {
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim())) {
+      throw new MemoInputError('无效的附件');
+    }
+    if (ids.length === 0) {
+      if (!content.trim()) throw new MemoInputError('请输入笔记内容或添加附件');
+      return [];
+    }
+    const files = await this.attachmentService.getAttachmentsByIds(ids, uid);
+    if (files.length !== ids.length) throw new MemoInputError('附件不存在或无法访问');
+    return files;
+  }
+
+  // File names are search metadata. Never write generated text into the user's note.
+  private embeddingText(content: string, files: AttachmentDto[]): string {
+    const text = content || files.map((file) => file.filename || file.type || '附件').join(' ').slice(0, 1024);
+    return text;
+  }
+
   async createMemo(
     uid: string,
     content: string,
@@ -164,9 +184,8 @@ export class MemoService {
     clientRequestId?: string
   ): Promise<MemoWithAttachmentsDto> {
     try {
-      if (!content || content.trim().length === 0) {
-        throw new Error('Memo content cannot be empty');
-      }
+      if (typeof content !== 'string') throw new MemoInputError('无效的笔记内容');
+      if (!content.trim()) content = '';
 
       const db = getDatabase();
       const memoId = clientRequestId
@@ -207,21 +226,10 @@ export class MemoService {
           return replay();
         }
       }
-
-      // Generate embedding for the content
-      const embedding = await this.embeddingService.generateEmbedding(content);
-
-      // Validate attachment IDs exist
-      if (attachments && attachments.length > 0) {
-        try {
-          const attachmentDtos = await this.attachmentService.getAttachmentsByIds(attachments, uid);
-          if (attachmentDtos.length !== attachments.length) {
-            logger.warn(`Some attachments not found or don't belong to user ${uid}`);
-          }
-        } catch (error) {
-          logger.warn(`Failed to validate attachments for user ${uid}:`, error);
-        }
-      }
+      const attachmentDtos = await this.memoFiles(uid, content, attachments);
+      const embedding = await this.embeddingService.generateEmbedding(
+        this.embeddingText(content, attachmentDtos)
+      );
 
       // Resolve tag names to tag IDs if tagIds not provided
       let resolvedTagIds: string[] = [];
@@ -292,12 +300,6 @@ export class MemoService {
           logger.warn(`Failed to increment usage count for tag ${tagId}:`, error);
         }
       }
-
-      // Get full attachment DTOs for response
-      const attachmentDtos: AttachmentDto[] =
-        attachments && attachments.length > 0
-          ? await this.attachmentService.getAttachmentsByIds(attachments, uid)
-          : [];
 
       // Get tag DTOs for response
       const tagDtos: TagDto[] =
@@ -869,9 +871,8 @@ export class MemoService {
     expectedUpdatedAt?: number
   ): Promise<MemoWithAttachmentsDto | null> {
     try {
-      if (!content || content.trim().length === 0) {
-        throw new Error('Memo content cannot be empty');
-      }
+      if (typeof content !== 'string') throw new MemoInputError('无效的笔记内容');
+      if (!content.trim()) content = '';
 
       const db = getDatabase();
 
@@ -891,20 +892,12 @@ export class MemoService {
       }
       if (!existingMemo) return null;
 
-      // Generate new embedding
-      const embedding = await this.embeddingService.generateEmbedding(content);
-
-      // Validate attachments if provided
-      if (attachments !== undefined && attachments.length > 0) {
-        try {
-          const attachmentDtos = await this.attachmentService.getAttachmentsByIds(attachments, uid);
-          if (attachmentDtos.length !== attachments.length) {
-            logger.warn(`Some attachments not found or don't belong to user ${uid}`);
-          }
-        } catch (error) {
-          logger.warn(`Failed to validate attachments for user ${uid}:`, error);
-        }
-      }
+      const finalAttachmentDtos = await this.memoFiles(
+        uid, content, attachments === undefined ? existingMemo.attachments ?? [] : attachments
+      );
+      const embedding = await this.embeddingService.generateEmbedding(
+        this.embeddingText(content, finalAttachmentDtos)
+      );
 
       // Two writes in the same millisecond must still produce distinct versions.
       const now = Math.max(Date.now(), existingMemo.updatedAt.getTime() + 1);
@@ -1035,13 +1028,6 @@ export class MemoService {
       }
 
       // Build updated memo object
-      const finalAttachmentIds =
-        attachments === undefined ? existingMemo.attachments || [] : attachments;
-      const finalAttachmentDtos: AttachmentDto[] =
-        finalAttachmentIds.length > 0
-          ? await this.attachmentService.getAttachmentsByIds(finalAttachmentIds, uid)
-          : [];
-
       const updatedMemo: MemoListItemDto = {
         memoId,
         uid,

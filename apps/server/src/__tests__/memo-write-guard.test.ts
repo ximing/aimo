@@ -496,3 +496,36 @@ describe('upload retries', () => {
     expect(f.table.add).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('attachment-only memos', () => {
+  it('keeps the content empty, indexes the filename and supports metadata-only edits', async () => {
+    const f = fixture();
+    const item = { ...memo, content: '', attachments: ['file'] };
+    f.select.mockResolvedValue([item]);
+    const files = jest.spyOn(f.files, 'getAttachmentsByIds').mockResolvedValue([
+      { attachmentId: 'file', filename: '白板.png', type: 'image/png', size: 42, createdAt: 1, url: '/test' },
+    ]);
+    const result = await f.controller.createMemo({ content: ' ', attachments: ['file'] }, user, f.res);
+    expect(result).toMatchObject({ code: 0, data: { memo: { content: '' } } });
+    expect(f.insert.mock.calls[0][0].content).toBe('');
+    expect(files).toHaveBeenCalledWith(['file'], user.uid);
+    expect(f.vector.generateEmbedding).toHaveBeenCalledWith('白板.png');
+    const edit = await f.controller.updateMemo(memoId, { content: '', isPublic: false }, user, f.res);
+    expect(edit).toMatchObject({ code: 0, data: { memo: { content: '' } } });
+    expect((f.set.mock.calls as unknown[][])[0][0]).not.toHaveProperty('attachments');
+  });
+
+  it('rejects blank notes, unknown files and removal of the final attachment before writing', async () => {
+    const f = fixture();
+    f.select.mockResolvedValue([{ ...memo, attachments: ['file'] }]);
+    jest.spyOn(f.files, 'getAttachmentsByIds').mockResolvedValue([]);
+    for (const attachments of [[], ['missing']]) {
+      const body = { content: '  ', attachments };
+      expect(await f.controller.createMemo(body, user, f.res)).not.toMatchObject({ code: 0 });
+      expect(await f.controller.updateMemo(memoId, body, user, f.res)).not.toMatchObject({ code: 0 });
+    }
+    expect(f.vector.generateEmbedding).not.toHaveBeenCalled();
+    expect(f.insert).not.toHaveBeenCalled();
+    expect(f.update).not.toHaveBeenCalled();
+  });
+});

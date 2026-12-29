@@ -28,7 +28,7 @@ const SRQuizContent = () => {
             <button
               key={card.cardId}
               onClick={() => {
-                service.srCurrentIndex = idx;
+                if (!service.srLoading) service.srCurrentIndex = idx;
               }}
               className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors ${
                 idx === service.srCurrentIndex
@@ -63,12 +63,21 @@ const SRQuizContent = () => {
       {/* Card */}
       <div className="bg-white dark:bg-dark-800 rounded-xl shadow-sm border border-gray-200 dark:border-dark-700 p-6 overflow-hidden">
         <h3 className="text-xl font-semibold text-gray-900 dark:text-gray-50 mb-3">
-          {currentCard?.memo.title}
+          {currentCard?.memo.title || '附件笔记'}
         </h3>
 
         <div className="rounded-lg bg-gray-50 dark:bg-dark-700/50 p-4 max-h-[52vh] overflow-y-auto">
           <p className="text-gray-700 dark:text-gray-300 whitespace-pre-wrap break-words leading-7">
-            {currentCard?.memo.content}
+            {currentCard?.memo.content || (
+              <a
+                href={'/home?memo=' + encodeURIComponent(currentCard?.memoId ?? '') + '&view=card'}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary-700 underline dark:text-primary-300"
+              >
+                打开原笔记查看附件
+              </a>
+            )}
           </p>
         </div>
 

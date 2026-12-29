@@ -4,6 +4,7 @@ import { Service } from 'typedi';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { MemoService } from '../../services/memo.service.js';
 import { RecommendationService } from '../../services/recommendation.service.js';
+import { SpacedRepetitionService } from '../../services/spaced-repetition.service.js';
 import { logger } from '../../utils/logger.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 
@@ -14,7 +15,8 @@ import type { UserInfoDto } from '@aimo/dto';
 export class InsightsController {
   constructor(
     private memoService: MemoService,
-    private recommendationService: RecommendationService
+    private recommendationService: RecommendationService,
+    private repetition: SpacedRepetitionService
   ) {}
 
   /**
@@ -51,9 +53,12 @@ export class InsightsController {
         return ResponseUtility.error(ErrorCode.UNAUTHORIZED);
       }
 
-      const result = await this.memoService.getOnThisDayMemos(user.uid);
-
-      return ResponseUtility.success(result);
+      // The desktop card gets a count without requesting any review text.
+      const [result, dueCount] = await Promise.all([
+        this.memoService.getOnThisDayMemos(user.uid),
+        this.repetition.dueCount(user.uid).catch(() => 0),
+      ]);
+      return ResponseUtility.success({ ...result, dueCount });
     } catch (error) {
       logger.error('Get on this day memos error:', error);
       return ResponseUtility.error(ErrorCode.DB_ERROR);

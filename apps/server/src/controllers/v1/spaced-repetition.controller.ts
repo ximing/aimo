@@ -1,3 +1,4 @@
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   JsonController,
   Get,
@@ -10,16 +11,15 @@ import {
   CurrentUser,
 } from 'routing-controllers';
 import { Service } from 'typedi';
-import { eq, and } from 'drizzle-orm';
 
 import { ErrorCode } from '../../constants/error-codes.js';
-import { parseReviewWindow } from '../../services/review-day.js';
+import { getDatabase } from '../../db/connection.js';
+import { memos } from '../../db/schema/memos.js';
 import { MemoService } from '../../services/memo.service.js';
+import { parseReviewWindow } from '../../services/review-day.js';
 import { SpacedRepetitionService } from '../../services/spaced-repetition.service.js';
 import { logger } from '../../utils/logger.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
-import { getDatabase } from '../../db/connection.js';
-import { memos } from '../../db/schema/memos.js';
 
 import type { UserInfoDto } from '@aimo/dto';
 
@@ -208,46 +208,36 @@ export class SpacedRepetitionController {
       // Truncate to daily limit (cards are already sorted by nextReviewAt asc)
       const limitedCards = cards.slice(0, dailyLimit);
 
-      // Fetch memo info for each card
-      const db = getDatabase();
-      const cardWithMemos = await Promise.all(
-        limitedCards.map(async (card) => {
-          const memoResults = await db
+      const rows: Array<{ memoId: string; content: string }> = limitedCards.length === 0
+        ? []
+        : await getDatabase()
             .select({ memoId: memos.memoId, content: memos.content })
             .from(memos)
-            .where(and(eq(memos.memoId, card.memoId), eq(memos.deletedAt, 0)))
-            .limit(1);
-
-          const memo = memoResults[0];
-          if (!memo) {
-            return null;
-          }
-
-          const firstLine = memo.content.split('\n')[0].trim();
-          const title = firstLine.length > 50 ? firstLine.slice(0, 50) + '...' : firstLine;
-          const contentPreview =
-            memo.content.length > 200 ? memo.content.slice(0, 200) : memo.content;
-
-          return {
-            cardId: card.cardId,
-            memoId: card.memoId,
-            memo: {
-              id: memo.memoId,
-              title,
-              content: contentPreview,
-            },
-            easeFactor: card.easeFactor,
-            interval: card.interval,
-            repetitions: card.repetitions,
-            lapseCount: card.lapseCount,
-            nextReviewAt: card.nextReviewAt,
-          };
-        })
-      );
-
-      // Filter out cards whose memo was deleted
-      const validCards = cardWithMemos.filter(Boolean);
-
+            .where(and(
+              eq(memos.uid, user.uid),
+              eq(memos.deletedAt, 0),
+              inArray(memos.memoId, limitedCards.map((card) => card.memoId))
+            ));
+      const byId = new Map(rows.map((row) => [row.memoId, row]));
+      const validCards = limitedCards.flatMap((card) => {
+        const memo = byId.get(card.memoId);
+        if (!memo) return [];
+        const firstLine = memo.content.split('\n')[0].trim();
+        return [{
+          cardId: card.cardId,
+          memoId: card.memoId,
+          memo: {
+            id: memo.memoId,
+            title: firstLine.length > 50 ? firstLine.slice(0, 50) + '...' : firstLine,
+            content: memo.content.slice(0, 200),
+          },
+          easeFactor: card.easeFactor,
+          interval: card.interval,
+          repetitions: card.repetitions,
+          lapseCount: card.lapseCount,
+          nextReviewAt: card.nextReviewAt,
+        }];
+      });
       return ResponseUtility.success({ cards: validCards, totalDue, dailyLimit });
     } catch (error) {
       logger.error('Get due cards error:', error);
@@ -328,7 +318,10 @@ export class SpacedRepetitionController {
   @Post('/cards/:cardId/review')
   async reviewCard(
     @Param('cardId') cardId: string,
-    @Body() body: { quality: 'mastered' | 'remembered' | 'fuzzy' | 'forgot' | 'skip' },
+    @Body() body: {
+      quality: 'mastered' | 'remembered' | 'fuzzy' | 'forgot' | 'skip';
+      expectedNextReviewAt?: string;
+    },
     @CurrentUser() user: UserInfoDto
   ) {
     try {
@@ -358,6 +351,14 @@ export class SpacedRepetitionController {
         return ResponseUtility.success({ card });
       }
 
+      if (
+        body.expectedNextReviewAt !== undefined &&
+        (typeof body.expectedNextReviewAt !== 'string' ||
+          Date.parse(body.expectedNextReviewAt) !== card.nextReviewAt.getTime())
+      ) {
+        return ResponseUtility.error(ErrorCode.WRITE_CONFLICT, '复习计划已更新，请重新获取卡片');
+      }
+
       // Map quality string to SM-2 numeric quality
       const qualityMap: Record<string, 1 | 3 | 4 | 5> = {
         mastered: 5,
@@ -381,8 +382,10 @@ export class SpacedRepetitionController {
           lapseCount: nextReview.lapseCount,
           nextReviewAt: nextReview.nextReviewAt,
           lastReviewAt: new Date(),
-        }
+        },
+        card.nextReviewAt
       );
+      if (!updatedCard) return ResponseUtility.error(ErrorCode.WRITE_CONFLICT, '卡片已更新');
 
       return ResponseUtility.success({ card: updatedCard });
     } catch (error) {

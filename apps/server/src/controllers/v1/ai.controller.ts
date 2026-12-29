@@ -4,9 +4,15 @@ import { Service } from 'typedi';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { AIService } from '../../services/ai.service.js';
 import { logger } from '../../utils/logger.js';
+import { MemoInputError } from '../../utils/memo-input.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 
-import type { GenerateTagsRequestDto, UserInfoDto, AIToolConfigDto } from '@aimo/dto';
+import type {
+  ComposeMemosRequestDto,
+  GenerateTagsRequestDto,
+  UserInfoDto,
+  AIToolConfigDto,
+} from '@aimo/dto';
 
 /**
  * Controller for AI-powered features
@@ -16,6 +22,20 @@ import type { GenerateTagsRequestDto, UserInfoDto, AIToolConfigDto } from '@aimo
 @JsonController('/api/v1/ai')
 export class AIV1Controller {
   constructor(private aiService: AIService) {}
+
+  @Post('/compose')
+  async compose(@Body() body: ComposeMemosRequestDto, @CurrentUser() user: UserInfoDto) {
+    if (!user?.uid) return ResponseUtility.error(ErrorCode.UNAUTHORIZED);
+    try {
+      const draft = await this.aiService.compose(body, user.uid);
+      return ResponseUtility.success({ draft });
+    } catch (error) {
+      if (error instanceof MemoInputError) {
+        return ResponseUtility.error(ErrorCode.PARAMS_ERROR, error.message);
+      }
+      return ResponseUtility.error(ErrorCode.SYSTEM_ERROR, '生成失败，请稍后重试或检查模型设置');
+    }
+  }
 
   /**
    * POST /api/v1/ai/generate-tags
