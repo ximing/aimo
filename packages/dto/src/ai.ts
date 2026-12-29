@@ -49,3 +49,13 @@ export interface AIToolsListResponseDto {
   /** Array of available AI tools */
   tools: AIToolConfigDto[];
 }
+
+/** Only these user-selected versions may be sent to the writing model. */
+export interface ComposeMemosRequestDto {
+  sources: Array<{ memoId: string; updatedAt: number }>;
+  brief: string;
+}
+
+export interface ComposeMemosResponseDto {
+  draft: string;
+}

@@ -8,6 +8,9 @@ export const ErrorCode = {
   FORBIDDEN: 5,
   OPERATION_NOT_ALLOWED: 6,
 
+  // 条件写入冲突，与 HTTP 状态码一致
+  WRITE_CONFLICT: 409,
+
   // 用户相关错误: 1000-1999
   USER_NOT_FOUND: 1000,
   USER_ALREADY_EXISTS: 1001,
@@ -43,6 +46,7 @@ export const ErrorMessage = {
   [ErrorCode.UNAUTHORIZED]: '未授权',
   [ErrorCode.FORBIDDEN]: '禁止访问',
   [ErrorCode.OPERATION_NOT_ALLOWED]: '操作不被允许',
+  [ErrorCode.WRITE_CONFLICT]: '云端记录已变化，请核对后再保存',
   [ErrorCode.USER_NOT_FOUND]: '用户不存在',
   [ErrorCode.USER_ALREADY_EXISTS]: '用户已存在',
   [ErrorCode.PASSWORD_ERROR]: '密码错误',

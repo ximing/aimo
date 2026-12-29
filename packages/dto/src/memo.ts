@@ -6,7 +6,9 @@ import type { AttachmentDto } from './attachment.js';
 import type { TagDto } from './tag.js';
 
 export interface CreateMemoDto {
-  /** Memo content text */
+  /** Per-account idempotency key. Reuse only for retries of this exact creation. */
+  clientRequestId?: string;
+  /** Empty string is valid when the resulting memo has at least one attachment. */
   content: string;
   /** Optional memo type, defaults to 'text' */
   type?: 'text' | 'audio' | 'video';
@@ -31,7 +33,9 @@ export interface CreateMemoDto {
 }
 
 export interface UpdateMemoDto {
-  /** Memo content text */
+  /** Original memo version, in milliseconds. A stale write returns HTTP 409. */
+  expectedUpdatedAt?: number;
+  /** Empty string is valid when the resulting memo has at least one attachment. */
   content: string;
   /** Optional memo type (null = no change) */
   type?: 'text' | 'audio' | 'video' | null;

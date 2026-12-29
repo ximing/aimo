@@ -71,11 +71,12 @@ export const getSRStats = () =>
 
 export const reviewCard = (
   cardId: string,
-  quality: 'mastered' | 'remembered' | 'fuzzy' | 'forgot' | 'skip'
+  quality: 'mastered' | 'remembered' | 'fuzzy' | 'forgot' | 'skip',
+  expectedNextReviewAt?: string
 ) =>
   request.post<unknown, { code: number; data: { card: SRCard } }>(
     `/api/v1/spaced-repetition/cards/${cardId}/review`,
-    { quality }
+    { quality, expectedNextReviewAt }
   );
 
 export const importExistingMemos = () =>

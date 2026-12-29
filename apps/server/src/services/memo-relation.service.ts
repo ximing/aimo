@@ -189,22 +189,32 @@ export class MemoRelationService {
   async replaceRelations(
     uid: string,
     sourceMemoId: string,
-    targetMemoIds: string[]
+    targetMemoIds: string[],
+    tx = getDatabase()
   ): Promise<void> {
-    try {
-      // Delete existing relations
-      await this.deleteRelationsBySourceMemo(uid, sourceMemoId);
-
-      // Create new relations
-      if (targetMemoIds && targetMemoIds.length > 0) {
-        for (const targetMemoId of targetMemoIds) {
-          await this.createRelation(uid, sourceMemoId, targetMemoId);
-        }
-      }
-    } catch (error) {
-      logger.error('Failed to replace relations:', error);
-      throw error;
+    if (targetMemoIds.includes(sourceMemoId)) {
+      throw new Error('A memo cannot be related to itself');
     }
+    // Hold the memo row lock until its relations are committed. A delayed side effect
+    // from an earlier edit must never overwrite a later version's relations.
+    await tx
+      .delete(memoRelations)
+      .where(
+        and(
+          eq(memoRelations.uid, uid),
+          eq(memoRelations.sourceMemoId, sourceMemoId),
+          eq(memoRelations.deletedAt, 0)
+        )
+      );
+    if (!targetMemoIds.length) return;
+    await tx.insert(memoRelations).values(
+      [...new Set(targetMemoIds)].map((targetMemoId) => ({
+        relationId: generateTypeId(OBJECT_TYPE.RELATION),
+        uid,
+        sourceMemoId,
+        targetMemoId,
+      }))
+    );
   }
 
   /**

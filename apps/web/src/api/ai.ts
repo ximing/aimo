@@ -1,4 +1,6 @@
 import type {
+  ComposeMemosRequestDto,
+  ComposeMemosResponseDto,
   GenerateTagsRequestDto,
   GenerateTagsResponseDto,
   UpdateMemoTagsRequestDto,
@@ -6,6 +8,12 @@ import type {
   AIToolsListResponseDto,
 } from '@aimo/dto';
 import request from '../utils/request';
+
+export const composeMemos = (data: ComposeMemosRequestDto, signal: AbortSignal) =>
+  request.post<
+    unknown,
+    { code: number; data?: ComposeMemosResponseDto; msg?: string; message?: string }
+  >('/api/v1/ai/compose', data, { signal, timeout: 90000 });
 
 /**
  * Generate AI-powered tag suggestions from memo content

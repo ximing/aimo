@@ -5,6 +5,8 @@ import type { MemoListItemDto, MemoListItemWithScoreDto } from '@aimo/dto';
 import { MemoCard } from './memo-card';
 
 interface MemoListProps {
+  selected?: MemoListItemDto[] | null;
+  onSelect?: (memo: MemoListItemDto) => void;
   onQuote?: (memo: MemoListItemDto) => void;
   onMemoClick?: (memoId: string) => void;
 }
@@ -35,8 +37,37 @@ const groupMemosByDate = (
   return grouped;
 };
 
-export const MemoList = view(({ onQuote, onMemoClick }: MemoListProps) => {
+export const MemoList = view(({ onQuote, onMemoClick, selected, onSelect }: MemoListProps) => {
   const memoService = useService(MemoService);
+  const renderMemo = (memo: MemoListItemDto) => {
+    const card = (
+      <MemoCard key={memo.memoId} memo={memo} onQuote={onQuote} onMemoClick={onMemoClick} />
+    );
+    if (!selected) return card;
+    const position = selected.findIndex((item) => item.memoId === memo.memoId);
+    return (
+      <div key={memo.memoId} className="flex items-start gap-2">
+        <button
+          type="button"
+          aria-pressed={position >= 0}
+          aria-label={'选择写作素材 ' + (memo.content.slice(0, 30) || '附件笔记')}
+          className="group sticky top-2 flex h-10 w-9 shrink-0 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-primary-600"
+          onClick={() => onSelect?.(memo)}
+        >
+          <span
+            className={
+              position >= 0
+                ? 'grid h-6 w-6 place-items-center rounded-full bg-primary-700 text-xs font-semibold text-white'
+                : 'h-6 w-6 rounded-full border-2 border-gray-300 group-hover:border-primary-600 dark:border-dark-600'
+            }
+          >
+            {position >= 0 && position + 1}
+          </span>
+        </button>
+        <div className="min-w-0 flex-1">{card}</div>
+      </div>
+    );
+  };
 
   if (memoService.loading && memoService.memos.length === 0) {
     return (
@@ -130,11 +161,7 @@ export const MemoList = view(({ onQuote, onMemoClick }: MemoListProps) => {
         {isVectorSearch ? (
           // For vector search: preserve relevance ordering, no date grouping
           <div>
-            <div className="space-y-3">
-              {memoService.memos.map((memo) => (
-                <MemoCard key={memo.memoId} memo={memo} onQuote={onQuote} onMemoClick={onMemoClick} />
-              ))}
-            </div>
+            <div className="space-y-3">{memoService.memos.map(renderMemo)}</div>
           </div>
         ) : (
           // For regular list: group by date
@@ -160,11 +187,7 @@ export const MemoList = view(({ onQuote, onMemoClick }: MemoListProps) => {
                     </div>
 
                     {/* Memos for this date */}
-                    <div className="space-y-3">
-                      {memos.map((memo) => (
-                        <MemoCard key={memo.memoId} memo={memo} onQuote={onQuote} onMemoClick={onMemoClick} />
-                      ))}
-                    </div>
+                    <div className="space-y-3">{memos.map(renderMemo)}</div>
                   </div>
                 );
               });

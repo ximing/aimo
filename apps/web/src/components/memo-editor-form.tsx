@@ -179,7 +179,7 @@ export const MemoEditorForm = view(
           setSelectedCategoryId(pendingDraft.categoryId);
           setIsPublic(pendingDraft.isPublic);
           setSelectedTags(pendingDraft.tags);
-          setAttachments(pendingDraft.attachments);
+          setAttachments(pendingDraft.attachments.filter((item) => !item.attachmentId.startsWith('temp-')));
           setSelectedRelations(pendingDraft.relations);
           toastService.show('草稿已恢复', { type: 'success' });
         }
@@ -289,8 +289,10 @@ export const MemoEditorForm = view(
         // 只有在草稿已恢复后才开始自动保存（避免覆盖初始状态）
         if (!draftRestored) return;
 
-        // 如果内容为空，不保存草稿
-        if (!content.trim()) {
+        // 上传期间的临时 ID 和 blob 地址在页面刷新后无效。
+        const uploaded = attachments.filter((item) => !item.attachmentId.startsWith('temp-'));
+        if (!content.trim() && uploaded.length === 0) {
+          if (attachments.length === 0) draftService.clearDraft(mode, initialMemo?.memoId);
           return;
         }
 
@@ -303,7 +305,7 @@ export const MemoEditorForm = view(
               categoryId: selectedCategoryId,
               isPublic,
               tags: selectedTags,
-              attachments,
+              attachments: uploaded,
               relations: selectedRelations,
               timestamp: Date.now(),
             },
@@ -341,12 +343,16 @@ export const MemoEditorForm = view(
         }
       }, [content]);
 
+      const canSubmit =
+        !loading && uploadingFiles.size === 0 && (!!content.trim() || attachments.length > 0);
+
       const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (loading || uploadingFiles.size > 0) return;
         setError('');
 
-        if (!content.trim()) {
-          setError('请输入内容');
+        if (!content.trim() && attachments.length === 0) {
+          setError('请输入内容或添加附件');
           return;
         }
 
@@ -382,7 +388,7 @@ export const MemoEditorForm = view(
               content,
               'text', // type: default to text
               selectedCategoryId,
-              attachmentIds.length > 0 ? attachmentIds : undefined,
+              attachmentIds,
               relationIds.length > 0 ? relationIds : undefined,
               isPublic,
               selectedTags.length > 0 ? selectedTags : undefined
@@ -539,7 +545,7 @@ export const MemoEditorForm = view(
       const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
           e.preventDefault();
-          if (content.trim() && !loading) {
+          if (canSubmit) {
             // 立即清除推荐，避免显示问题
             setSuggestions([]);
             setShowSuggestions(false);
@@ -798,8 +804,9 @@ export const MemoEditorForm = view(
           return;
         }
 
-        // 如果是已上传的附件（不是 temp- 开头），调用 API 删除
-        if (!attachmentId.startsWith('temp-')) {
+        // 原笔记的附件只在保存时解除关联，取消编辑或保存失败都要能读回原件。
+        const existing = initialMemo?.attachments?.some((item) => item.attachmentId === attachmentId);
+        if (!existing && !attachmentId.startsWith('temp-')) {
           try {
             await attachmentApi.delete(attachmentId);
           } catch (error) {
@@ -1093,7 +1100,7 @@ export const MemoEditorForm = view(
               <FilePicker
                 ref={fileInputRef}
                 multiple
-                accept="image/*,video/*,audio/mp4,audio/mpeg,.m4a,.doc,.docx,.xls,.xlsx,.txt,.md"
+                accept="image/*,video/*,audio/mp4,audio/mpeg,audio/wav,.m4a,.wav,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md"
                 onChange={handleFileSelect}
                 disabled={loading}
               />
@@ -1404,7 +1411,7 @@ export const MemoEditorForm = view(
                   )}
                   <button
                     type="submit"
-                    disabled={loading || !content.trim()}
+                    disabled={!canSubmit}
                     className="px-3 py-1.5 bg-primary-600 hover:bg-primary-700 active:bg-primary-800 text-white font-medium text-sm rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     aria-label={
                       loading ? 'Saving' : mode === 'create' ? 'Create memo' : 'Update memo'

@@ -26,6 +26,7 @@ import { ErrorCode } from '../../constants/error-codes.js';
 import { AttachmentService } from '../../services/attachment.service.js';
 import { logger } from '../../utils/logger.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
+import { validClientRequestId, WriteConflictError } from '../../utils/write-guard.js';
 
 import type { UserInfoDto, UpdateAttachmentPropertiesDto } from '@aimo/dto';
 import type { Request, Response } from 'express';
@@ -73,7 +74,11 @@ export class AttachmentV1Controller {
    * POST /api/v1/attachments/upload
    */
   @Post('/upload')
-  async uploadAttachment(@Req() request: Request, @CurrentUser() user: UserInfoDto) {
+  async uploadAttachment(
+    @Req() request: Request,
+    @CurrentUser() user: UserInfoDto,
+    @Res() response: Response
+  ) {
     try {
       if (!user?.uid) {
         return ResponseUtility.error(ErrorCode.UNAUTHORIZED);
@@ -132,9 +137,17 @@ export class AttachmentV1Controller {
               }
             }
 
+            const clientRequestId = request.body?.clientRequestId;
+            if (clientRequestId !== undefined && !validClientRequestId(clientRequestId)) {
+              return resolve(
+                ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Invalid clientRequestId')
+              );
+            }
+
             // Create attachment
             const attachment = await this.attachmentService.createAttachment({
               uid: user.uid,
+              clientRequestId,
               buffer: file.buffer,
               filename: file.originalname,
               mimeType: file.mimetype,
@@ -150,6 +163,11 @@ export class AttachmentV1Controller {
               })
             );
           } catch (error) {
+            if (error instanceof WriteConflictError) {
+              return resolve(
+                response.status(409).json(ResponseUtility.error(ErrorCode.WRITE_CONFLICT))
+              );
+            }
             logger.error('Failed to save attachment:', error);
             return resolve(ResponseUtility.error(ErrorCode.STORAGE_ERROR));
           }

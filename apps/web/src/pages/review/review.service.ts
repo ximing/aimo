@@ -546,7 +546,7 @@ export class ReviewService extends Service {
   }
 
   async reviewSRCard(quality: SRQuality): Promise<void> {
-    if (this.srCurrentIndex >= this.srCards.length) return;
+    if (this.srLoading || this.srCurrentIndex >= this.srCards.length) return;
 
     const card = this.srCards[this.srCurrentIndex];
 
@@ -558,7 +558,7 @@ export class ReviewService extends Service {
 
     this.srLoading = true;
     try {
-      const res = await srApi.reviewCard(card.cardId, quality);
+      const res = await srApi.reviewCard(card.cardId, quality, card.nextReviewAt);
       if (res.code === 0) {
         const updatedCards = [...this.srCards];
         updatedCards[this.srCurrentIndex] = res.data.card;
@@ -571,7 +571,15 @@ export class ReviewService extends Service {
         };
 
         this.moveToNextSR();
+      } else if (res.code === 409) {
+        toast.error('复习计划已变化，请重新开始复习');
+        this.resetSR();
+      } else {
+        toast.error('评分未确认，请刷新复习计划');
       }
+    } catch {
+      toast.error('评分结果未确认，请重新获取到期卡片');
+      this.resetSR();
     } finally {
       this.srLoading = false;
     }

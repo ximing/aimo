@@ -8,7 +8,14 @@ import { withTransaction } from '../db/transaction.js';
 import { generateTypeId } from '../utils/id.js';
 import { lanceStringLiteral } from '../utils/lance-string.js';
 import { logger } from '../utils/logger.js';
+import { MemoInputError } from '../utils/memo-input.js';
 import { toStringList } from '../utils/arrow.js';
+import {
+  duplicateEntry,
+  requestResourceId,
+  sameMemoCreate,
+  WriteConflictError,
+} from '../utils/write-guard.js';
 
 import { AttachmentService } from './attachment.service.js';
 import { EmbeddingService } from './embedding.service.js';
@@ -142,6 +149,25 @@ export class MemoService {
     }
   }
 
+  private async memoFiles(uid: string, content: string, ids: string[] = []): Promise<AttachmentDto[]> {
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim())) {
+      throw new MemoInputError('无效的附件');
+    }
+    if (ids.length === 0) {
+      if (!content.trim()) throw new MemoInputError('请输入笔记内容或添加附件');
+      return [];
+    }
+    const files = await this.attachmentService.getAttachmentsByIds(ids, uid);
+    if (files.length !== ids.length) throw new MemoInputError('附件不存在或无法访问');
+    return files;
+  }
+
+  // File names are search metadata. Never write generated text into the user's note.
+  private embeddingText(content: string, files: AttachmentDto[]): string {
+    const text = content || files.map((file) => file.filename || file.type || '附件').join(' ').slice(0, 1024);
+    return text;
+  }
+
   async createMemo(
     uid: string,
     content: string,
@@ -154,27 +180,56 @@ export class MemoService {
     updatedAt?: number,
     tags?: string[],
     tagIds?: string[],
-    source?: string
+    source?: string,
+    clientRequestId?: string
   ): Promise<MemoWithAttachmentsDto> {
     try {
-      if (!content || content.trim().length === 0) {
-        throw new Error('Memo content cannot be empty');
-      }
+      if (typeof content !== 'string') throw new MemoInputError('无效的笔记内容');
+      if (!content.trim()) content = '';
 
-      // Generate embedding for the content
-      const embedding = await this.embeddingService.generateEmbedding(content);
-
-      // Validate attachment IDs exist
-      if (attachments && attachments.length > 0) {
-        try {
-          const attachmentDtos = await this.attachmentService.getAttachmentsByIds(attachments, uid);
-          if (attachmentDtos.length !== attachments.length) {
-            logger.warn(`Some attachments not found or don't belong to user ${uid}`);
-          }
-        } catch (error) {
-          logger.warn(`Failed to validate attachments for user ${uid}:`, error);
+      const db = getDatabase();
+      const memoId = clientRequestId
+        ? requestResourceId('m', uid, clientRequestId)
+        : generateTypeId(OBJECT_TYPE.MEMO);
+      const replay = async () => {
+        const existing = await this.getMemoById(memoId, uid);
+        if (
+          !existing ||
+          existing.uid !== uid ||
+          !sameMemoCreate(existing, {
+            content,
+            type,
+            attachments,
+            categoryId,
+            relationIds,
+            isPublic,
+            createdAt,
+            updatedAt,
+            tags,
+            tagIds,
+            source,
+          })
+        ) {
+          throw new WriteConflictError();
+        }
+        return existing;
+      };
+      if (clientRequestId) {
+        // Check the tombstone too, before generating embeddings or creating any tags.
+        const [prior] = await db
+          .select({ deletedAt: memos.deletedAt })
+          .from(memos)
+          .where(and(eq(memos.memoId, memoId), eq(memos.uid, uid)))
+          .limit(1);
+        if (prior) {
+          if (Number(prior.deletedAt) !== 0) throw new WriteConflictError();
+          return replay();
         }
       }
+      const attachmentDtos = await this.memoFiles(uid, content, attachments);
+      const embedding = await this.embeddingService.generateEmbedding(
+        this.embeddingText(content, attachmentDtos)
+      );
 
       // Resolve tag names to tag IDs if tagIds not provided
       let resolvedTagIds: string[] = [];
@@ -186,28 +241,32 @@ export class MemoService {
       }
 
       const now = Date.now();
-      const memoId = generateTypeId(OBJECT_TYPE.MEMO);
-      const db = getDatabase();
+      try {
+        await db.transaction(async (tx: typeof db) => {
+          // Insert scalar data into MySQL
+          await tx.insert(memos).values({
+            memoId,
+            uid,
+            categoryId: categoryId || null,
+            content,
+            type,
+            source: source || null,
+            attachments: attachments && attachments.length > 0 ? attachments : null,
+            tagIds: resolvedTagIds.length > 0 ? resolvedTagIds : null,
+            isPublic: isPublic || false,
+            createdAt: createdAt ? new Date(createdAt) : new Date(now),
+            updatedAt: updatedAt ? new Date(updatedAt) : new Date(now),
+          });
 
-      // Use transaction to insert scalar data into MySQL
-      await withTransaction(async (tx) => {
-        // Insert scalar data into MySQL
-        await tx.insert(memos).values({
-          memoId,
-          uid,
-          categoryId: categoryId || null,
-          content,
-          type,
-          source: source || null,
-          attachments: attachments && attachments.length > 0 ? attachments : null,
-          tagIds: resolvedTagIds.length > 0 ? resolvedTagIds : null,
-          isPublic: isPublic || false,
-          createdAt: createdAt ? new Date(createdAt) : new Date(now),
-          updatedAt: updatedAt ? new Date(updatedAt) : new Date(now),
+          if (relationIds?.length) {
+            await this.memoRelationService.replaceRelations(uid, memoId, relationIds, tx);
+          }
         });
-
-        logger.info('Memo scalar data inserted into MySQL:', { memoId, uid });
-      });
+      } catch (error) {
+        // A concurrent insert may have won since the preflight read.
+        if (clientRequestId && duplicateEntry(error)) return replay();
+        throw error;
+      }
 
       // Insert complete record (scalar + vector) into LanceDB memos table (outside transaction)
       const memosTable = await this.openMemosTable();
@@ -233,15 +292,6 @@ export class MemoService {
 
       logger.info('Memo complete record inserted into LanceDB:', { memoId });
 
-      // Create relations if provided
-      if (relationIds && relationIds.length > 0) {
-        try {
-          await this.memoRelationService.replaceRelations(uid, memoId, relationIds);
-        } catch (error) {
-          logger.warn('Failed to create memo relations:', error);
-        }
-      }
-
       // Increment usage count for each tag
       for (const tagId of resolvedTagIds) {
         try {
@@ -251,12 +301,6 @@ export class MemoService {
         }
       }
 
-      // Get full attachment DTOs for response
-      const attachmentDtos: AttachmentDto[] =
-        attachments && attachments.length > 0
-          ? await this.attachmentService.getAttachmentsByIds(attachments, uid)
-          : [];
-
       // Get tag DTOs for response
       const tagDtos: TagDto[] =
         resolvedTagIds.length > 0 ? await this.tagService.getTagsByIds(resolvedTagIds, uid) : [];
@@ -265,10 +309,11 @@ export class MemoService {
       const results = await db
         .select()
         .from(memos)
-        .where(and(eq(memos.memoId, memoId), eq(memos.deletedAt, 0)))
+        .where(and(eq(memos.memoId, memoId), eq(memos.uid, uid), eq(memos.deletedAt, 0)))
         .limit(1);
 
-      const record = results[0]!;
+      const record = results[0];
+      if (!record || record.uid !== uid) throw new WriteConflictError();
 
       // Create SR card if eligible (fire-and-forget, non-critical)
       this.spacedRepetitionService.createCardIfEligible(uid, memoId).catch((error) => {
@@ -289,7 +334,7 @@ export class MemoService {
         updatedAt: record.updatedAt.getTime(),
       };
     } catch (error) {
-      logger.error('Error creating memo:', error);
+      if (!(error instanceof WriteConflictError)) logger.error('Error creating memo:', error);
       throw error;
     }
   }
@@ -445,8 +490,15 @@ export class MemoService {
     };
   }> {
     try {
-      const { uid, page = 1, limit = 20, sortBy = 'deletedAt_desc', keyword, startDate, endDate } =
-        options;
+      const {
+        uid,
+        page = 1,
+        limit = 20,
+        sortBy = 'deletedAt_desc',
+        keyword,
+        startDate,
+        endDate,
+      } = options;
 
       const db = getDatabase();
 
@@ -477,7 +529,8 @@ export class MemoService {
 
       // Get paginated results
       const offset = (page - 1) * limit;
-      const sortDirection = sortBy === 'deletedAt_asc' ? asc(memos.deletedAt) : desc(memos.deletedAt);
+      const sortDirection =
+        sortBy === 'deletedAt_asc' ? asc(memos.deletedAt) : desc(memos.deletedAt);
 
       let query = db
         .select()
@@ -538,10 +591,7 @@ export class MemoService {
    * @returns 'not_deleted' if memo is not in trash
    * @returns 'success' if restore was successful
    */
-  async restoreMemo(
-    memoId: string,
-    uid: string
-  ): Promise<'not_found' | 'not_deleted' | 'success'> {
+  async restoreMemo(memoId: string, uid: string): Promise<'not_found' | 'not_deleted' | 'success'> {
     try {
       const db = getDatabase();
 
@@ -646,10 +696,7 @@ export class MemoService {
           .where(
             and(
               eq(memoRelations.uid, uid),
-              or(
-                eq(memoRelations.sourceMemoId, memoId),
-                eq(memoRelations.targetMemoId, memoId)
-              )
+              or(eq(memoRelations.sourceMemoId, memoId), eq(memoRelations.targetMemoId, memoId))
             )
           );
 
@@ -820,12 +867,12 @@ export class MemoService {
     isPublic?: boolean,
     tags?: string[],
     tagIds?: string[],
-    source?: string
+    source?: string,
+    expectedUpdatedAt?: number
   ): Promise<MemoWithAttachmentsDto | null> {
     try {
-      if (!content || content.trim().length === 0) {
-        throw new Error('Memo content cannot be empty');
-      }
+      if (typeof content !== 'string') throw new MemoInputError('无效的笔记内容');
+      if (!content.trim()) content = '';
 
       const db = getDatabase();
 
@@ -836,28 +883,24 @@ export class MemoService {
         .where(and(eq(memos.memoId, memoId), eq(memos.uid, uid), eq(memos.deletedAt, 0)))
         .limit(1);
 
-      if (results.length === 0) {
-        return null;
+      const existingMemo: Memo | undefined = results[0];
+      if (
+        expectedUpdatedAt !== undefined &&
+        existingMemo?.updatedAt.getTime() !== expectedUpdatedAt
+      ) {
+        throw new WriteConflictError();
       }
+      if (!existingMemo) return null;
 
-      const existingMemo = results[0];
+      const finalAttachmentDtos = await this.memoFiles(
+        uid, content, attachments === undefined ? existingMemo.attachments ?? [] : attachments
+      );
+      const embedding = await this.embeddingService.generateEmbedding(
+        this.embeddingText(content, finalAttachmentDtos)
+      );
 
-      // Generate new embedding
-      const embedding = await this.embeddingService.generateEmbedding(content);
-
-      // Validate attachments if provided
-      if (attachments !== undefined && attachments.length > 0) {
-        try {
-          const attachmentDtos = await this.attachmentService.getAttachmentsByIds(attachments, uid);
-          if (attachmentDtos.length !== attachments.length) {
-            logger.warn(`Some attachments not found or don't belong to user ${uid}`);
-          }
-        } catch (error) {
-          logger.warn(`Failed to validate attachments for user ${uid}:`, error);
-        }
-      }
-
-      const now = Date.now();
+      // Two writes in the same millisecond must still produce distinct versions.
+      const now = Math.max(Date.now(), existingMemo.updatedAt.getTime() + 1);
 
       // Build update values
       const updateValues: Partial<typeof memos.$inferInsert> = {
@@ -885,11 +928,43 @@ export class MemoService {
         updateValues.source = source;
       }
 
-      // Update MySQL scalar data
-      await db
-        .update(memos)
-        .set(updateValues)
-        .where(and(eq(memos.memoId, memoId), eq(memos.uid, uid), eq(memos.deletedAt, 0)));
+      const tagsChanged = tags !== undefined || tagIds !== undefined;
+      const oldTagIds = existingMemo.tagIds || [];
+      let finalTagIds = oldTagIds;
+      if (tagsChanged) {
+        finalTagIds = tagIds?.length
+          ? tagIds
+          : await this.tagService.resolveTagNamesToIds(tags ?? [], uid);
+        updateValues.tagIds = finalTagIds.length ? finalTagIds : null;
+      }
+
+      // The preflight read is only a fast path. A different client may change or
+      // remove the memo while embeddings are generated. Commit tags in this same
+      // guarded UPDATE, never in an unconditional second write.
+      const changed = await db.transaction(async (tx: typeof db) => {
+        const [result] = await tx
+          .update(memos)
+          .set(updateValues)
+          .where(
+            and(
+              eq(memos.memoId, memoId),
+              eq(memos.uid, uid),
+              eq(memos.deletedAt, 0),
+              expectedUpdatedAt === undefined
+                ? undefined
+                : eq(memos.updatedAt, new Date(expectedUpdatedAt))
+            )
+          );
+        if (result.affectedRows !== 1) return false;
+        if (relationIds !== undefined) {
+          await this.memoRelationService.replaceRelations(uid, memoId, relationIds ?? [], tx);
+        }
+        return true;
+      });
+      if (!changed) {
+        if (expectedUpdatedAt !== undefined) throw new WriteConflictError();
+        return null;
+      }
 
       logger.info('Memo scalar data updated in MySQL:', { memoId, uid });
 
@@ -897,104 +972,62 @@ export class MemoService {
       const memosTable = await this.openMemosTable();
       const embeddingArray = Array.isArray(embedding) ? embedding : [...(embedding || [])];
 
-      // Build LanceDB update values
-      const lanceUpdateValues: any = {
+      // Guarded edits can finish indexing out of order. A later version must
+      // carry forward every field from the exact MySQL version it replaced.
+      // Legacy partial updates have no verified base, so retain partial semantics.
+      const full = expectedUpdatedAt !== undefined;
+      const lanceUpdateValues = {
         content,
         embedding: embeddingArray,
         updatedAt: now,
+        ...(full || type !== undefined
+          ? { type: (type === undefined ? existingMemo.type : type) || 'text' }
+          : {}),
+        ...(full || categoryId !== undefined
+          ? {
+              categoryId: categoryId === undefined ? (existingMemo.categoryId ?? null) : categoryId,
+            }
+          : {}),
+        ...(full || attachments !== undefined
+          ? {
+              attachments:
+                attachments === undefined
+                  ? (existingMemo.attachments ?? null)
+                  : updateValues.attachments,
+            }
+          : {}),
+        ...(full || isPublic !== undefined ? { isPublic: isPublic ?? existingMemo.isPublic } : {}),
+        ...(full || source !== undefined
+          ? { source: source === undefined ? (existingMemo.source ?? null) : source }
+          : {}),
+        ...(full || tagsChanged ? { tagIds: finalTagIds.length ? finalTagIds : null } : {}),
       };
 
-      if (type !== undefined) {
-        lanceUpdateValues.type = type || 'text';
-      }
-
-      if (categoryId !== undefined) {
-        lanceUpdateValues.categoryId = categoryId;
-      }
-
-      if (attachments !== undefined) {
-        lanceUpdateValues.attachments = attachments.length > 0 ? attachments : null;
-      }
-
-      if (isPublic !== undefined) {
-        lanceUpdateValues.isPublic = isPublic;
-      }
-
-      if (source !== undefined) {
-        lanceUpdateValues.source = source;
-      }
-
       await memosTable.update({
-        where: `memoId = ${lanceStringLiteral(memoId)}`,
+        where: `memoId = ${lanceStringLiteral(memoId)} AND uid = ${lanceStringLiteral(uid)} AND updatedAt <= to_timestamp_millis(${now})`,
         values: lanceUpdateValues,
       });
 
       logger.info('Memo complete record updated in LanceDB:', { memoId });
 
-      // Update relations if provided
-      if (relationIds !== undefined) {
-        try {
-          await this.memoRelationService.replaceRelations(uid, memoId, relationIds);
-        } catch (error) {
-          logger.warn('Failed to update memo relations:', error);
+      if (tagsChanged) {
+        for (const id of finalTagIds.filter((id) => !oldTagIds.includes(id))) {
+          try {
+            await this.tagService.incrementUsageCount(id, uid);
+          } catch (error) {
+            logger.warn(`Failed to increment usage count for tag ${id}:`, error);
+          }
         }
-      }
-
-      // Update tags if provided
-      let finalTagIds = existingMemo.tagIds || [];
-      if (tags !== undefined || tagIds !== undefined) {
-        try {
-          let resolvedTagIds: string[] = [];
-          if (tagIds && tagIds.length > 0) {
-            resolvedTagIds = tagIds;
-          } else if (tags && tags.length > 0) {
-            resolvedTagIds = await this.tagService.resolveTagNamesToIds(tags, uid);
+        for (const id of oldTagIds.filter((id) => !finalTagIds.includes(id))) {
+          try {
+            await this.tagService.decrementUsageCount(id, uid);
+          } catch (error) {
+            logger.warn(`Failed to decrement usage count for tag ${id}:`, error);
           }
-
-          // Calculate tag usage changes
-          const addedTagIds = resolvedTagIds.filter((id) => !finalTagIds.includes(id));
-          const removedTagIds = finalTagIds.filter((id) => !resolvedTagIds.includes(id));
-
-          // Update memo with new tag IDs
-          await db
-            .update(memos)
-            .set({
-              tagIds: resolvedTagIds.length > 0 ? resolvedTagIds : null,
-              updatedAt: new Date(now),
-            })
-            .where(and(eq(memos.memoId, memoId), eq(memos.uid, uid), eq(memos.deletedAt, 0)));
-
-          // Update usage counts
-          for (const tagId of addedTagIds) {
-            try {
-              await this.tagService.incrementUsageCount(tagId, uid);
-            } catch (error) {
-              logger.warn(`Failed to increment usage count for tag ${tagId}:`, error);
-            }
-          }
-
-          for (const tagId of removedTagIds) {
-            try {
-              await this.tagService.decrementUsageCount(tagId, uid);
-            } catch (error) {
-              logger.warn(`Failed to decrement usage count for tag ${tagId}:`, error);
-            }
-          }
-
-          finalTagIds = resolvedTagIds;
-        } catch (error) {
-          logger.warn('Failed to update memo tags:', error);
         }
       }
 
       // Build updated memo object
-      const finalAttachmentIds =
-        attachments === undefined ? existingMemo.attachments || [] : attachments;
-      const finalAttachmentDtos: AttachmentDto[] =
-        finalAttachmentIds.length > 0
-          ? await this.attachmentService.getAttachmentsByIds(finalAttachmentIds, uid)
-          : [];
-
       const updatedMemo: MemoListItemDto = {
         memoId,
         uid,
@@ -1015,7 +1048,6 @@ export class MemoService {
 
       // Re-evaluate SR card if categoryId or tags changed (fire-and-forget, non-critical)
       const categoryChanged = categoryId !== undefined && categoryId !== existingMemo.categoryId;
-      const tagsChanged = tags !== undefined || tagIds !== undefined;
       if (categoryChanged || tagsChanged) {
         this.spacedRepetitionService.reevaluateCard(uid, memoId).catch((error) => {
           logger.warn('Failed to re-evaluate SR card for memo:', { memoId, error });
@@ -1026,7 +1058,7 @@ export class MemoService {
         ...enrichedItems[0],
       } as MemoWithAttachmentsDto;
     } catch (error) {
-      logger.error('Error updating memo:', error);
+      if (!(error instanceof WriteConflictError)) logger.error('Error updating memo:', error);
       throw error;
     }
   }
@@ -1123,7 +1155,7 @@ export class MemoService {
       const addedTagIds = resolvedTagIds.filter((id) => !existingTagIds.includes(id));
       const removedTagIds = existingTagIds.filter((id) => !resolvedTagIds.includes(id));
 
-      const now = Date.now();
+      const now = Math.max(Date.now(), existingMemo.updatedAt.getTime() + 1);
 
       // Update memo with new tag IDs
       await db

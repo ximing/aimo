@@ -1,11 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { view, useService } from '@rabjs/react';
 import { useSearchParams } from 'react-router';
-import { ArrowUp, ChevronLeft, ChevronRight, X, Calendar, Filter } from 'lucide-react';
+import { ArrowUp, ChevronLeft, ChevronRight, X, Calendar, Filter, NotebookPen } from 'lucide-react';
 import { MemoService } from '../../services/memo.service';
 import { MemoPollingService } from '../../services/memo-polling.service';
 import { AuthService } from '../../services/auth.service';
 import { MemoEditor } from './components/memo-editor';
+import { Composer } from './components/composer';
+import { toast } from '../../services/toast.service';
 import { MemoList } from './components/memo-list';
 import type { MemoEditorFormRef } from '../../components/memo-editor-form';
 import type { MemoListItemDto } from '@aimo/dto';
@@ -65,6 +67,18 @@ export const HomePage = view(() => {
     getIsCompactLayout() ? true : loadCollapsedState()
   );
   const [selectedMemoId, setSelectedMemoId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<MemoListItemDto[] | null>(null);
+  const [composing, setComposing] = useState(false);
+  const toggleSource = (memo: MemoListItemDto) => {
+    if (!selection || memo.uid !== authService.user?.uid) return;
+    if (selection.some(item => item.memoId === memo.memoId)) {
+      setSelection(selection.filter(item => item.memoId !== memo.memoId));
+    } else if (selection.length < 20) {
+      setSelection([...selection, memo]);
+    } else {
+      toast.info('一次最多选择 20 条笔记');
+    }
+  };
   const [fromCard, setFromCard] = useState(false);
   const [showRelatedModal, setShowRelatedModal] = useState(false);
   const [selectedMemoForRelated, setSelectedMemoForRelated] = useState<MemoListItemDto | null>(
@@ -436,6 +450,14 @@ export const HomePage = view(() => {
                   )}
 
                   <CategoryFilter />
+                  <button
+                    type="button"
+                    aria-pressed={!!selection}
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm text-gray-700 hover:bg-primary-50 aria-pressed:bg-primary-50 aria-pressed:text-primary-800 dark:text-gray-200 dark:hover:bg-dark-800 dark:aria-pressed:bg-primary-950 dark:aria-pressed:text-primary-200"
+                    onClick={() => setSelection(selection ? null : [])}
+                  >
+                    <NotebookPen size={16} />{selection ? '取消选择' : '组合写作'}
+                  </button>
                   {/* Search + Sort Bar */}
                   <div className="ml-auto">
                     <SearchSortBar />
@@ -443,8 +465,27 @@ export const HomePage = view(() => {
                 </div>
               </header>
 
+              {selection && (
+                <div className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl bg-primary-50 py-2 pl-4 pr-2 text-sm text-primary-900 dark:bg-primary-950 dark:text-primary-100">
+                  <span aria-live="polite">{selection.length ? '已选 ' + selection.length + ' 条素材' : '勾选至少两条笔记，可跨搜索选择'}</span>
+                  <button type="button" disabled={selection.length < 2}
+                    className="shrink-0 rounded-lg bg-primary-700 px-4 py-2 text-white hover:bg-primary-800 disabled:opacity-50"
+                    onClick={() => setComposing(true)}>开始写作</button>
+                </div>
+              )}
+              {composing && selection && authService.user && selection.every(m => m.uid === authService.user?.uid) && (
+                <Composer sources={selection} onClose={() => setComposing(false)}
+                  onSaved={() => {
+                    setComposing(false);
+                    setSelection(null);
+                    toast.success('已保存为私密笔记');
+                    void memoService.fetchMemos(true);
+                    void memoService.fetchActivityStats();
+                  }}
+                />
+              )}
               {/* Memo Editor - Fixed */}
-              <div className="px-4 pb-0 flex-shrink-0 mt-0.5">
+              <div hidden={!!selection} className="px-4 pb-0 flex-shrink-0 mt-0.5">
                 <section aria-label="Create new memo">
                   <MemoEditor ref={memoEditorRef} />
                 </section>
@@ -457,7 +498,7 @@ export const HomePage = view(() => {
                 onScroll={handleScroll}
               >
                 <section aria-label="Your memos">
-                  <MemoList onQuote={handleQuoteMemo} onMemoClick={setSelectedMemoId} />
+                  <MemoList selected={selection} onSelect={toggleSource} onQuote={handleQuoteMemo} onMemoClick={setSelectedMemoId} />
                 </section>
 
                 {/* Scroll to Top Button */}

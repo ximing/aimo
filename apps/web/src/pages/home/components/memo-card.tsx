@@ -392,7 +392,7 @@ export const MemoCard = view(({ memo, onQuote, onMemoClick }: MemoCardProps) => 
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs text-gray-600 dark:text-gray-400 group-hover:text-gray-700 dark:group-hover:text-gray-300 line-clamp-2 leading-snug transition-colors">
-                        {relation.content}
+                        {relation.content || '附件笔记'}
                       </p>
                     </div>
                     <div className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">

@@ -1,5 +1,5 @@
 import { Service } from 'typedi';
-import { eq, and, gte, lte, lt, inArray, isNotNull } from 'drizzle-orm';
+import { eq, and, gte, lte, lt, inArray, isNotNull, count } from 'drizzle-orm';
 
 import { getDatabase } from '../db/connection.js';
 import { inAppNotifications, spacedRepetitionCards, spacedRepetitionRules } from '../db/schema/index.js';
@@ -332,19 +332,33 @@ export class SpacedRepetitionService {
     return results[0] ?? null;
   }
 
-  /**
-   * Get all due cards for a user (nextReviewAt <= now), ordered by nextReviewAt asc.
-   */
-  async getDueCards(userId: string): Promise<SpacedRepetitionCard[]> {
-    const db = getDatabase();
-    const now = new Date();
-    return await db
-      .select()
+  // Filter orphaned cards before the daily limit so the widget and the queue agree.
+  private dueFilter(userId: string) {
+    return and(
+      eq(spacedRepetitionCards.userId, userId),
+      eq(memos.uid, userId),
+      eq(memos.deletedAt, 0),
+      lte(spacedRepetitionCards.nextReviewAt, new Date())
+    );
+  }
+
+  async dueCount(userId: string): Promise<number> {
+    const [row] = await getDatabase()
+      .select({ due: count() })
       .from(spacedRepetitionCards)
-      .where(
-        and(eq(spacedRepetitionCards.userId, userId), lte(spacedRepetitionCards.nextReviewAt, now))
-      )
-      .orderBy(spacedRepetitionCards.nextReviewAt);
+      .innerJoin(memos, eq(memos.memoId, spacedRepetitionCards.memoId))
+      .where(this.dueFilter(userId));
+    return row?.due ?? 0;
+  }
+
+  async getDueCards(userId: string): Promise<SpacedRepetitionCard[]> {
+    const rows: Array<{ card: SpacedRepetitionCard }> = await getDatabase()
+      .select({ card: spacedRepetitionCards })
+      .from(spacedRepetitionCards)
+      .innerJoin(memos, eq(memos.memoId, spacedRepetitionCards.memoId))
+      .where(this.dueFilter(userId))
+      .orderBy(spacedRepetitionCards.nextReviewAt, spacedRepetitionCards.cardId);
+    return rows.map(({ card }) => card);
   }
 
   /**
@@ -372,15 +386,21 @@ export class SpacedRepetitionService {
       lapseCount: number;
       nextReviewAt: Date;
       lastReviewAt: Date;
-    }
+    },
+    expectedNextReviewAt?: Date
   ): Promise<SpacedRepetitionCard | null> {
     const db = getDatabase();
-    await db
+    const [changed] = await db
       .update(spacedRepetitionCards)
       .set(updates)
       .where(
-        and(eq(spacedRepetitionCards.cardId, cardId), eq(spacedRepetitionCards.userId, userId))
+        and(
+          eq(spacedRepetitionCards.cardId, cardId),
+          eq(spacedRepetitionCards.userId, userId),
+          expectedNextReviewAt ? eq(spacedRepetitionCards.nextReviewAt, expectedNextReviewAt) : undefined
+        )
       );
+    if (changed.affectedRows !== 1) return null;
     return this.getCardById(cardId, userId);
   }
 
