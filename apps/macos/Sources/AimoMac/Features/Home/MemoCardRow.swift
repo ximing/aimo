@@ -475,19 +475,23 @@ struct CachedImageThumb: View {
     }
 }
 
-/// Simple horizontal wrapping layout for tags & pills.
+/// Horizontal wrapping layout for tags & pills.
+/// Reports `proposal.width` when constrained (or full `maxRowWidth` when unconstrained)
+/// so `placeSubviews` always wraps with the exact same width measured in `sizeThatFits`.
 struct FlowWrapLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
+        let limit = proposal.width ?? .infinity
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
 
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
+            if x > 0 && x + size.width > limit + 0.5 {
+                maxRowWidth = max(maxRowWidth, x - spacing)
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
@@ -495,7 +499,11 @@ struct FlowWrapLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
-        return CGSize(width: min(maxWidth, max(x, 0)), height: y + rowHeight)
+        if x > 0 {
+            maxRowWidth = max(maxRowWidth, x - spacing)
+        }
+        let finalWidth = limit.isFinite ? limit : maxRowWidth
+        return CGSize(width: finalWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -505,7 +513,7 @@ struct FlowWrapLayout: Layout {
 
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
                 x = bounds.minX
                 y += rowHeight + spacing
                 rowHeight = 0

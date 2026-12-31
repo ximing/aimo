@@ -207,18 +207,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleName AIMO Native" "$APP_DIR/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName AIMO Native" "$APP_DIR/Contents/Info.plist"
 
-          ICON_SRC="../client/src-tauri/icons/icon.png"
-          cp "$ICON_SRC" "$APP_DIR/Contents/Resources/brand-logo.png"
-          for dim in 16 32 128 256 512; do
-            for scale in 1 2; do
-              size=$((dim * scale))
-              if [[ "$size" -gt 512 ]]; then continue; fi
-              suffix=""
-              if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
-              sips -Z "$size" "$ICON_SRC" --out "$ICONS/icon_${dim}x${dim}${suffix}.png" >/dev/null
-            done
-          done
-          iconutil -c icns "$ICONS" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+          cp "../client/src-tauri/icons/icon.png" "$APP_DIR/Contents/Resources/brand-logo.png"
+          cp "../client/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
           codesign --force --sign - --timestamp=none "$APP_DIR"
           codesign --verify --strict --verbose "$APP_DIR"

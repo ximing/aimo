@@ -59,9 +59,15 @@ if [[ -f "../client/src-tauri/tauri.conf.json" ]]; then
   fi
 fi
 
-icon_src="../client/src-tauri/icons/icon.png"
-if [[ -f "$icon_src" ]]; then
-  cp "$icon_src" "$app/Contents/Resources/brand-logo.png"
+icon_png="../client/src-tauri/icons/icon.png"
+icon_icns="../client/src-tauri/icons/icon.icns"
+if [[ -f "$icon_png" ]]; then
+  cp "$icon_png" "$app/Contents/Resources/brand-logo.png"
+fi
+if [[ -f "$icon_icns" ]]; then
+  # Use the macOS HIG-padded .icns (81% squircle with ~10% transparent safe margin)
+  cp "$icon_icns" "$app/Contents/Resources/AppIcon.icns"
+elif [[ -f "$icon_png" ]]; then
   for dim in 16 32 128 256 512; do
     for scale in 1 2; do
       size=$((dim * scale))
@@ -70,12 +76,10 @@ if [[ -f "$icon_src" ]]; then
       fi
       suffix=""
       if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
-      sips -Z "$size" "$icon_src" --out "$icons/icon_${dim}x${dim}${suffix}.png" >/dev/null
+      sips -Z "$size" "$icon_png" --out "$icons/icon_${dim}x${dim}${suffix}.png" >/dev/null
     done
   done
   iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
-elif [[ -f "../client/src-tauri/icons/icon.icns" ]]; then
-  cp "../client/src-tauri/icons/icon.icns" "$app/Contents/Resources/AppIcon.icns"
 fi
 
 identity="${AIMO_SIGN_IDENTITY:-}"

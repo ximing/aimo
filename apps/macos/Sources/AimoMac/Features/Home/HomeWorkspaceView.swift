@@ -34,8 +34,7 @@ struct HomeWorkspaceView: View {
     @State private var tagSearchInput = ""
     @State private var showAllTags = false
     @State private var showDateRangePopover = false
-    @State private var customStartDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-    @State private var customEndDate = Date()
+    @State private var showSortPopover = false
 
     @State private var newCategoryName = ""
     @State private var showNewCategoryAlert = false
@@ -596,65 +595,54 @@ struct HomeWorkspaceView: View {
 
                     Spacer()
 
-                    // Date Range Filter Popover
+                    // Custom Interactive Calendar Range Popover
                     AimoIconButton(
                         systemName: "calendar",
                         helpText: "按日期范围筛选",
-                        active: app.filter.startDate != nil || app.filter.endDate != nil
+                        active: app.filter.startDate != nil || app.filter.endDate != nil || showDateRangePopover
                     ) {
-                        customStartDate = app.filter.startDate ?? Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-                        customEndDate = app.filter.endDate ?? Date()
                         showDateRangePopover.toggle()
                     }
                     .popover(isPresented: $showDateRangePopover) {
-                        dateRangeFilterPopover
+                        AimoCalendarRangePopover(
+                            initialStart: app.filter.startDate,
+                            initialEnd: app.filter.endDate,
+                            onApply: { start, end in
+                                applyDateRange(start: start, end: end)
+                            },
+                            onClear: {
+                                app.filter.startDate = nil
+                                app.filter.endDate = nil
+                                showDateRangePopover = false
+                                app.scheduleReloadFeed()
+                            }
+                        )
                     }
 
-                    // Sort / Filter Menu
-                    Menu {
-                        ForEach(MemoSortField.allCases) { field in
-                            Button {
-                                app.filter.sortBy = field
+                    // Custom Sort & Filter Popover
+                    AimoIconButton(
+                        systemName: "slider.horizontal.3",
+                        helpText: "排序与筛选",
+                        active: app.filter.hasActiveFilters || showSortPopover
+                    ) {
+                        showSortPopover.toggle()
+                    }
+                    .popover(isPresented: $showSortPopover) {
+                        SortFilterPopoverView(
+                            sortBy: $app.filter.sortBy,
+                            sortOrder: $app.filter.sortOrder,
+                            hasActiveFilters: app.filter.hasActiveFilters,
+                            onChanged: {
                                 app.scheduleReloadFeed()
-                            } label: {
-                                if app.filter.sortBy == field {
-                                    Label(field.label, systemImage: "checkmark")
-                                } else {
-                                    Text(field.label)
-                                }
-                            }
-                        }
-                        Divider()
-                        ForEach(SortOrder.allCases) { order in
-                            Button {
-                                app.filter.sortOrder = order
-                                app.scheduleReloadFeed()
-                            } label: {
-                                if app.filter.sortOrder == order {
-                                    Label(order.label, systemImage: "checkmark")
-                                } else {
-                                    Text(order.label)
-                                }
-                            }
-                        }
-                        if app.filter.hasActiveFilters {
-                            Divider()
-                            Button("清除全部筛选") {
+                            },
+                            onClearFilters: {
                                 app.filter = MemoFilter()
                                 searchInput = ""
+                                showSortPopover = false
                                 app.scheduleReloadFeed()
                             }
-                        }
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(app.filter.hasActiveFilters ? Theme.accent : Theme.textSecondary)
-                            .frame(width: 30, height: 30)
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("排序与筛选")
 
                     AimoIconButton(
                         systemName: "doc.on.doc",
@@ -971,68 +959,6 @@ struct HomeWorkspaceView: View {
             parts.append("「\(app.filter.search)」")
         }
         return parts.isEmpty ? "已启用筛选条件" : parts.joined(separator: " · ")
-    }
-
-    private var dateRangeFilterPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("按日期范围筛选")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-
-            FlowWrapLayout(spacing: 6) {
-                datePresetButton("全部时间") {
-                    app.filter.startDate = nil
-                    app.filter.endDate = nil
-                    showDateRangePopover = false
-                    app.scheduleReloadFeed()
-                }
-                datePresetButton("今天") {
-                    let start = Calendar.current.startOfDay(for: Date())
-                    applyDateRange(start: start, end: Date())
-                }
-                datePresetButton("近 7 天") {
-                    let start = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                    applyDateRange(start: start, end: Date())
-                }
-                datePresetButton("近 30 天") {
-                    let start = Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                    applyDateRange(start: start, end: Date())
-                }
-                datePresetButton("本月") {
-                    let cal = Calendar.current
-                    let comps = cal.dateComponents([.year, .month], from: Date())
-                    let start = cal.date(from: comps) ?? Date()
-                    applyDateRange(start: start, end: Date())
-                }
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                DatePicker("开始日期", selection: $customStartDate, displayedComponents: .date)
-                    .font(.system(size: 12.5))
-                DatePicker("结束日期", selection: $customEndDate, in: customStartDate..., displayedComponents: .date)
-                    .font(.system(size: 12.5))
-            }
-
-            HStack {
-                Spacer()
-                Button("应用区间") {
-                    let cal = Calendar.current
-                    let start = cal.startOfDay(for: customStartDate)
-                    let end = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: customEndDate))?.addingTimeInterval(-1) ?? customEndDate
-                    applyDateRange(start: start, end: end)
-                }
-                .buttonStyle(AimoPrimaryButtonStyle(compact: true, pill: true))
-            }
-        }
-        .padding(14)
-        .frame(width: 270)
-    }
-
-    private func datePresetButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(AimoTintedButtonStyle())
     }
 
     private func applyDateRange(start: Date, end: Date) {

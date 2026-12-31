@@ -179,6 +179,42 @@ final class WindowTests: XCTestCase {
         try render(RootView(app: appEditorDark), size: CGSize(width: 1220, height: 780), dark: true, to: outDir?.appendingPathComponent("editor-dark.png"))
         try render(SettingsView(app: appSettings), size: CGSize(width: 520, height: 548), dark: false, to: outDir?.appendingPathComponent("settings-light.png"))
         try render(RootView(app: appTrash), size: CGSize(width: 1120, height: 720), dark: false, to: outDir?.appendingPathComponent("trash-light.png"))
+
+        let now = Date()
+        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
+        let calendarPreview = AimoCalendarRangePopover(
+            initialStart: weekAgo,
+            initialEnd: now,
+            onApply: { _, _ in },
+            onClear: {}
+        )
+        .background(Theme.surface)
+        try render(calendarPreview, size: CGSize(width: 316, height: 376), dark: true, to: outDir?.appendingPathComponent("calendar-popover-dark.png"))
+        try render(calendarPreview, size: CGSize(width: 316, height: 376), dark: false, to: outDir?.appendingPathComponent("calendar-popover-light.png"))
+
+        let selectShowcase = HStack(alignment: .top, spacing: 14) {
+            CategorySelectPopoverView(
+                categories: appLight.categories,
+                selectedCategoryId: "cat-1",
+                onSelect: { _ in },
+                onCreateCategory: { _ in nil }
+            )
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+
+            SortFilterPopoverView(
+                sortBy: .constant(.createdAt),
+                sortOrder: .constant(.desc),
+                hasActiveFilters: true,
+                onChanged: {},
+                onClearFilters: {}
+            )
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        }
+        .padding(16)
+        .background(Theme.canvas)
+        try render(selectShowcase, size: CGSize(width: 540, height: 270), dark: true, to: outDir?.appendingPathComponent("select-popovers-dark.png"))
     }
 
     private func render<V: View>(_ view: V, size: CGSize, dark: Bool, to fileURL: URL?) throws {

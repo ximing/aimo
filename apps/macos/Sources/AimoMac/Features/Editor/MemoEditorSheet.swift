@@ -31,8 +31,8 @@ struct MemoEditorSheet: View {
     @State private var relationSearchText = ""
     @State private var relationSearchResults: [Memo] = []
     @State private var isSearchingRelations = false
-    @State private var showInlineCreateCategory = false
-    @State private var inlineNewCategoryName = ""
+    @State private var showCategoryPopover = false
+    @State private var showOCRPopover = false
     @State private var draftSaveTask: Task<Void, Never>?
 
     private var headerTitle: String {
@@ -233,26 +233,42 @@ struct MemoEditorSheet: View {
                             .fixedSize()
                             .disabled(audioRecorder.isRecording || isTranscribingAudio)
 
-                            Menu {
-                                Button("本机 Vision 离线识字（免费）") {
-                                    pickImageForOCR(local: true)
-                                }
-                                Button("Aimo 云端 OCR（支持图片与 PDF）") {
-                                    pickImageForOCR(local: false)
-                                }
+                            Button {
+                                showOCRPopover.toggle()
                             } label: {
                                 Label(isRunningOCR ? "识字中" : "识字", systemImage: "text.viewfinder")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Theme.link)
                                     .lineLimit(1)
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
+                            .buttonStyle(AimoTintedButtonStyle())
                             .fixedSize()
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6.5)
-                            .background(Theme.accentSoft, in: Capsule())
                             .disabled(isRunningOCR)
+                            .popover(isPresented: $showOCRPopover) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("选择识字方式")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.bottom, 4)
+                                    AimoPopoverOptionRow(
+                                        title: "本机 Vision 离线识字",
+                                        subtitle: "免费 · 纯本地高速提取图片文字",
+                                        icon: "text.viewfinder"
+                                    ) {
+                                        showOCRPopover = false
+                                        pickImageForOCR(local: true)
+                                    }
+                                    AimoPopoverOptionRow(
+                                        title: "Aimo 云端 OCR",
+                                        subtitle: "支持图片与多页 PDF 文档识别",
+                                        icon: "icloud.and.arrow.up"
+                                    ) {
+                                        showOCRPopover = false
+                                        pickImageForOCR(local: false)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(width: 256)
+                            }
 
                             Button {
                                 Task { await runGenerateTags() }
@@ -287,51 +303,37 @@ struct MemoEditorSheet: View {
 
                     // Card 2: Grouped Metadata Rows (Category / Tags / Relations / Source / Visibility)
                     VStack(spacing: 0) {
-                        // Category Row (with inline "+ 新建分类…")
+                        // Category Row (Custom Aimo Select Trigger + Popover with inline create)
                         HStack {
                             Text("分类")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(Theme.textPrimary)
                             Spacer()
-                            Menu {
-                                Button("未分类") {
-                                    categoryId = nil
-                                    scheduleDraftPersist()
-                                }
-                                Divider()
-                                ForEach(app.categories) { cat in
-                                    Button {
-                                        categoryId = cat.categoryId
-                                        scheduleDraftPersist()
-                                    } label: {
-                                        if categoryId == cat.categoryId {
-                                            Label(cat.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(cat.name)
-                                        }
-                                    }
-                                }
-                                Divider()
-                                Button("+ 新建分类…") {
-                                    inlineNewCategoryName = ""
-                                    showInlineCreateCategory = true
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text(currentCategoryLabel)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.textSecondary)
-                                    Text("选择")
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(Theme.link)
-                                }
+                            AimoSelectTrigger(
+                                title: currentCategoryLabel,
+                                icon: categoryId == nil ? "tray" : "folder",
+                                placeholder: categoryId == nil,
+                                isOpen: showCategoryPopover
+                            ) {
+                                showCategoryPopover.toggle()
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
+                            .popover(isPresented: $showCategoryPopover) {
+                                CategorySelectPopoverView(
+                                    categories: app.categories,
+                                    selectedCategoryId: categoryId,
+                                    onSelect: { selectedId in
+                                        categoryId = selectedId
+                                        showCategoryPopover = false
+                                        scheduleDraftPersist()
+                                    },
+                                    onCreateCategory: { name in
+                                        await app.createCategory(name: name)
+                                    }
+                                )
+                            }
                         }
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 13)
+                        .padding(.vertical, 10)
 
                         Divider().padding(.leading, 18)
 
@@ -412,14 +414,16 @@ struct MemoEditorSheet: View {
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(Theme.textPrimary)
                                 Spacer()
-                                Button("选择") {
+                                AimoSelectTrigger(
+                                    title: relationIds.isEmpty ? "选择引用笔记" : "已选 \(relationIds.count) 条",
+                                    icon: "link",
+                                    placeholder: relationIds.isEmpty,
+                                    isOpen: showRelationPicker
+                                ) {
                                     relationSearchText = ""
                                     relationSearchResults = []
-                                    showRelationPicker = true
+                                    showRelationPicker.toggle()
                                 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.link)
                                 .popover(isPresented: $showRelationPicker) {
                                     relationPickerPopover
                                 }
@@ -539,20 +543,6 @@ struct MemoEditorSheet: View {
         .onDisappear {
             draftSaveTask?.cancel()
             audioRecorder.cancelRecording()
-        }
-        .alert("新建分类", isPresented: $showInlineCreateCategory) {
-            TextField("分类名称", text: $inlineNewCategoryName)
-            Button("取消", role: .cancel) { inlineNewCategoryName = "" }
-            Button("创建并选择") {
-                let name = inlineNewCategoryName
-                inlineNewCategoryName = ""
-                Task {
-                    if let created = await app.createCategory(name: name) {
-                        categoryId = created.categoryId
-                        scheduleDraftPersist()
-                    }
-                }
-            }
         }
     }
 

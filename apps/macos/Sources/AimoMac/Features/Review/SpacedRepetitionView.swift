@@ -217,9 +217,24 @@ struct SpacedRepetitionView: View {
             Text("间隔重复策略")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
-            Toggle("启用间隔重复复习", isOn: $draftEnabled)
-                .tint(Theme.accent)
-            Stepper("每日上限：\(draftLimit) 张", value: $draftLimit, in: 1...100, step: 5)
+            HStack {
+                Text("启用间隔重复复习")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Toggle("", isOn: $draftEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(Theme.accent)
+            }
+            HStack {
+                Text("每日复习上限")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                AimoStepperControl(value: $draftLimit, range: 1...100, step: 5, unit: "张")
+            }
+            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {
                 Button("导入旧笔记") {
                     showSettingsPopover = false
@@ -235,6 +250,6 @@ struct SpacedRepetitionView: View {
             }
         }
         .padding(16)
-        .frame(width: 270)
+        .frame(width: 280)
     }
 }
