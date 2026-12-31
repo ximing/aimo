@@ -1,16 +1,38 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mobileChallenge, mobileFailure, mobilePage, mobileReturn, redeemMobile } from '../auth/oidc-mobile.js';
+import {
+  mobileChallenge,
+  mobileClient,
+  mobileFailure,
+  mobileFailureFor,
+  mobilePage,
+  mobileReturn,
+  redeemMobile,
+} from '../auth/oidc-mobile.js';
 
 const verifier = randomBytes(32).toString('hex');
 const challenge = createHash('sha256').update(verifier).digest('hex');
 
-test('only an explicit Harmony request with a valid challenge gets a browser handoff', () => {
+test('only an explicit Harmony or macOS request with a valid challenge gets a browser handoff', () => {
   expect(mobileChallenge({ challenge })).toBeUndefined();
+  expect(mobileClient({ client: 'web' })).toBeUndefined();
   expect(() => mobileChallenge({ client: 'harmony', challenge: 'bad' })).toThrow();
+  expect(() => mobileChallenge({ client: 'macos', challenge: 'bad' })).toThrow();
   expect(mobileChallenge({ client: 'harmony', challenge })).toBe(challenge);
+  expect(mobileChallenge({ client: 'macos', challenge })).toBe(challenge);
+  expect(mobileClient({ client: 'macos' })).toBe('macos');
   expect(mobilePage('https://site.test')).toBeUndefined();
   expect(mobilePage(mobileFailure)?.html).not.toContain('<script');
   expect(mobilePage('aimonotes://auth/callback?code=<img>')?.html).not.toContain('<img>');
+});
+
+test('macOS client redirects directly to aimomac:// without a Harmony landing page', () => {
+  const url = mobileReturn(challenge, 'mac-user', 'macos');
+  expect(url.startsWith('aimomac://auth/callback?code=')).toBe(true);
+  expect(mobilePage(url)).toBeUndefined();
+  expect(mobileFailureFor('macos')).toBe('aimomac://auth/callback?error=oidc_failed');
+  const code = url.split('=')[1];
+  expect(redeemMobile({ code, verifier })).toBe('mac-user');
+  expect(redeemMobile({ code, verifier })).toBeUndefined();
 });
 
 test('one short code per attempt, bound to the device and consumed once', () => {

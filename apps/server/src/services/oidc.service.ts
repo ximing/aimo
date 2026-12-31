@@ -1,4 +1,10 @@
-import { mobileChallenge, mobileFailure, mobileReturn } from '../auth/oidc-mobile.js';
+import {
+  mobileChallenge,
+  mobileClient,
+  mobileFailureFor,
+  mobileReturn,
+  type MobileOidcClient,
+} from '../auth/oidc-mobile.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
@@ -64,6 +70,7 @@ type Discovery = {
 
 type Tx = {
   mobile?: string;
+  mobileClient?: MobileOidcClient;
   state: string;
   nonce: string;
   verifier: string;
@@ -173,8 +180,10 @@ export class OidcService {
       });
       return this.failure(mode, 'OIDC_UNAVAILABLE');
     }
+    const mobile = mode === 'login' ? mobileChallenge(request.query) : undefined;
     const tx: Tx = {
-      mobile: mode === 'login' ? mobileChallenge(request.query) : undefined,
+      mobile,
+      mobileClient: mobile ? mobileClient(request.query) : undefined,
       state: randomBytes(32).toString('base64url'),
       nonce: randomBytes(32).toString('base64url'),
       verifier: randomBytes(32).toString('base64url'),
@@ -197,7 +206,7 @@ export class OidcService {
     const query = request.query as { code?: string; state?: string; error?: string };
     const fail = (code: OidcErrorCode) => {
       this.logEnd(cfg, { oidcError: code, mode });
-      return tx?.mobile ? mobileFailure : this.failure(mode, code);
+      return tx?.mobile ? mobileFailureFor(tx.mobileClient) : this.failure(mode, code);
     };
     if (!tx) return fail('OIDC_STATE');
     if (query.error) return fail('OIDC_DENIED');
@@ -252,7 +261,7 @@ export class OidcService {
     const logged = await this.loginIdentity(cfg, sub, id.payload);
     if ('error' in logged) return fail(logged.error);
     this.logEnd(cfg, { oidcError: null, mode, jit: logged.jit });
-    if (tx.mobile) return mobileReturn(tx.mobile, logged.user.uid);
+    if (tx.mobile) return mobileReturn(tx.mobile, logged.user.uid, tx.mobileClient);
     return this.finish(response, logged.user, tx.returnTo);
   }
 
