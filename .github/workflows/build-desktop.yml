@@ -60,9 +60,10 @@ jobs:
 
           打开后加载 ${AIMO_WEB_URL}，登录与浏览器相同。
 
-          - macOS：下载对应芯片的 .dmg（Apple 芯片选 aarch64，Intel 选 x86_64）。安装包未签名，若被拦截，到「系统设置 → 隐私与安全性」里允许。
-          - Windows：下载 .exe 安装包。
-          - Linux：下载 .deb 或 .AppImage。需要 Ubuntu 22.04 或更新的系统。
+          - **macOS 原生版（独立包，SwiftUI + AppKit，低内存常驻）**：下载 `AIMO-Native-${version}-macos-aarch64.dmg`（Apple 芯片）或 `AIMO-Native-${version}-macos-x86_64.dmg`（Intel），内置独立应用 `AIMO Native.app`（包标识 `plus.aimo.notes.mac`），可与下方 Tauri 版并行安装。
+          - **macOS（Tauri 2 WebView 版）**：下载对应芯片的 `AIMO-*.dmg`（Apple 芯片选 aarch64，Intel 选 x86_64）。安装包未公证，若被拦截，到「系统设置 → 隐私与安全性」里允许。
+          - **Windows（Tauri 2）**：下载 `.exe` 安装包。
+          - **Linux（Tauri 2）**：下载 `.deb` 或 `.AppImage`（需要 Ubuntu 22.04 或更新系统）。
           EOF
           )"
           id="$(gh release view desktop --json databaseId --jq .databaseId)"
@@ -160,3 +161,86 @@ jobs:
           uploadWorkflowArtifacts: 'true'
           workflowArtifactNamePattern: aimo-desktop-[platform]-[arch]-[bundle]
           releaseAssetNamePattern: AIMO-[version]-[platform]-[arch][setup][ext]
+
+  build-macos-native:
+    name: Build macos-native-${{ matrix.arch_label }}
+    needs: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_label: aarch64
+            swift_arch: arm64
+            run_tests: true
+          - arch_label: x86_64
+            swift_arch: x86_64
+            run_tests: false
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run macOS native tests
+        if: matrix.run_tests
+        working-directory: apps/macos
+        run: swift test
+
+      - name: Build native binary and package DMG
+        working-directory: apps/macos
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SWIFT_ARCH: ${{ matrix.swift_arch }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+        run: |
+          set -euo pipefail
+          swift build -c release --arch "$SWIFT_ARCH"
+          BIN="$(swift build -c release --arch "$SWIFT_ARCH" --show-bin-path)/AimoMac"
+          APP_DIR=".build/AIMO Native.app"
+          ICONS=".build/AppIcon.iconset"
+          rm -rf "$APP_DIR" "$ICONS" ".build/dmg-stage"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$ICONS"
+          cp "$BIN" "$APP_DIR/Contents/MacOS/AimoMac"
+          cp Info.plist "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName AIMO Native" "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName AIMO Native" "$APP_DIR/Contents/Info.plist"
+
+          ICON_SRC="../client/src-tauri/icons/icon.png"
+          cp "$ICON_SRC" "$APP_DIR/Contents/Resources/brand-logo.png"
+          for dim in 16 32 128 256 512; do
+            for scale in 1 2; do
+              size=$((dim * scale))
+              if [[ "$size" -gt 512 ]]; then continue; fi
+              suffix=""
+              if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
+              sips -Z "$size" "$ICON_SRC" --out "$ICONS/icon_${dim}x${dim}${suffix}.png" >/dev/null
+            done
+          done
+          iconutil -c icns "$ICONS" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+          codesign --force --sign - --timestamp=none "$APP_DIR"
+          codesign --verify --strict --verbose "$APP_DIR"
+
+          DMG_NAME="AIMO-Native-${VERSION}-macos-${ARCH_LABEL}.dmg"
+          mkdir -p ".build/dmg-stage"
+          cp -R "$APP_DIR" ".build/dmg-stage/"
+          ln -s /Applications ".build/dmg-stage/Applications"
+          hdiutil create -volname "AIMO Native ${VERSION}" \
+            -srcfolder ".build/dmg-stage" \
+            -ov -format UDZO \
+            ".build/${DMG_NAME}"
+          echo "DMG_PATH=.build/${DMG_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aimo-macos-native-${{ matrix.arch_label }}-dmg
+          path: apps/macos/${{ env.DMG_PATH }}
+
+      - name: Upload DMG to desktop release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload desktop "apps/macos/${{ env.DMG_PATH }}" --clobber
