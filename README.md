@@ -9,12 +9,22 @@
 ![Docker](https://img.shields.io/badge/Docker-Ready-blue)
 ![License](https://img.shields.io/badge/License-BSL%201.1-blue)
 
-[English](./README_EN.md) | 简体中文 | [官网](https://aimo.plus)
+[English](./README_EN.md) · 简体中文
 
-AI First 卡片笔记。随手记下想法，检索、关联和复习交给 AI；数据留在自己的机器上，也可以给 Agent 当私有记忆用。
+我做 AIMO，是想找回半年前随手写下、如今只记得大意的那句话。它是一款支持自托管的卡片笔记。打开一张卡片，就能查看相关笔记，把它们放进复习队列，或者组合成一篇带出处的文章。
 
+**[打开网页版](https://aimo.plus/)** · [下载桌面版](https://github.com/ximing/aimo/releases/latest) · [下载 Android 版](https://github.com/ximing/aimo-app/releases/latest) · [鸿蒙原生预览](apps/harmony/README.md) · [多端图集](https://ximing.ren/works/aimo/)
 
-![AIMO Screenshot](./apps/web/src/assets/landing/00.png)
+试试写下两条有关同一本书的想法。打开其中一张卡片，查看「语义相关」，再把想继续写的卡片放进「组合写作」。语义检索需要服务端配置向量模型，手动选卡和拼接原文可以独立使用。
+
+开发时，我用 [CSI](https://github.com/ximing/csi) 操作 Chrome，用 [RabJS](https://github.com/ximing/rab) 读取应用状态。比如筛选「读书」时，保存一张无标签的卡片，验收就得同时确认写入成功和当前列表保持不变。[开发手记](https://ximing.ren/post/2026/02-20-aimo/)
+
+<p align="center">
+  <img src="apps/harmony/docs/unfolded.jpg" width="62%" alt="展开鸿蒙折叠屏，左边是笔记列表，右边是正文和相关卡片">
+  <img src="apps/harmony/docs/phone.jpg" width="26%" alt="鸿蒙手机上的笔记时间线">
+</p>
+
+*鸿蒙原生版开发预览。折叠屏展开后可对照阅读相关卡片，手机上按时间浏览。*
 
 ## 定位
 

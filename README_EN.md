@@ -8,12 +8,22 @@
 ![Docker](https://img.shields.io/badge/Docker-Ready-blue)
 ![License](https://img.shields.io/badge/License-BSL%201.1-blue)
 
-English | [简体中文](./README.md) | [Website](https://aimo.plus)
+English · [简体中文](./README.md)
 
-AI-first card memos. Capture a thought in one card; retrieval, linking, and review are built in. Your data stays on your machine, and can become private memory for your agents.
+I built AIMO to find a note months after writing it, even when I can only remember the idea. Save a thought as a card, explore related notes, and combine them into a draft that links back to its sources. You can host AIMO yourself.
 
+**[Open the web app](https://aimo.plus/)** · [Desktop downloads](https://github.com/ximing/aimo/releases/latest) · [Android](https://github.com/ximing/aimo-app/releases/latest) · [Native HarmonyOS preview](apps/harmony/README.md) · [Screenshots](https://ximing.ren/works/aimo/)
 
-![AIMO Screenshot](./apps/web/src/assets/landing/00.png)
+Try saving two thoughts about the same book. Open one card and check its related notes, then select the cards for a draft. Semantic search needs a configured embedding model. You can still select cards and combine the original text without one.
+
+During development I used [CSI](https://github.com/ximing/csi) to drive Chrome and [RabJS](https://github.com/ximing/rab) to inspect state. A useful test is to save an untagged note while filtering by a tag. The note should persist and the filtered list should stay the same. [Development notes in Chinese](https://ximing.ren/post/2026/02-20-aimo/)
+
+<p align="center">
+  <img src="apps/harmony/docs/unfolded.jpg" width="62%" alt="HarmonyOS preview with the note list beside a card and its related notes">
+  <img src="apps/harmony/docs/phone.jpg" width="26%" alt="Note timeline on a HarmonyOS phone">
+</p>
+
+*Native HarmonyOS development preview. Read related cards side by side on a foldable, or browse the timeline on a phone.*
 
 ## Positioning
 
