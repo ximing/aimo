@@ -61,6 +61,13 @@ async function fixture() {
   return account
 }
 
+test('release manifest pins the official Push Kit client id', async () => {
+  const module = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'))
+  const client = module.module.metadata.find(item => item.name === 'client_id')
+  assert.equal(client.value, '6917625474028941954')
+  assert.equal(client.value.includes('$'), false)
+})
+
 test('theme follows the OS by default and restores the saved override', async () => {
   const account = await fixture()
   const restored = []

@@ -1,9 +1,9 @@
 import { common } from '@kit.AbilityKit'
 import { asset } from '@kit.AssetStoreKit'
 import { BusinessError } from '@kit.BasicServicesKit'
-import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
 import { activeVerifier } from './LoginAttempt'
+import { loginCrypto } from './LoginCrypto'
 
 function hex(bytes: Uint8Array): string {
   let value = ''
@@ -41,14 +41,12 @@ export function pendingVerifier(): string {
 }
 
 export async function openSignIn(context: common.UIAbilityContext): Promise<void> {
-  if (typeof canIUse === 'function' && !canIUse('SystemCapability.Security.CryptoFramework')) {
-    throw new Error('当前设备不支持安全登录')
-  }
+  const crypto = loginCrypto()
   let verifier = ''
   let challenge = ''
   try {
-    verifier = hex(cryptoFramework.createRandom().generateRandomSync(32).data)
-    const md = cryptoFramework.createMd('SHA256')
+    verifier = hex(crypto.createRandom().generateRandomSync(32).data)
+    const md = crypto.createMd('SHA256')
     md.updateSync({ data: util.TextEncoder.create().encodeInto(verifier) })
     challenge = hex(md.digestSync().data)
   } catch {

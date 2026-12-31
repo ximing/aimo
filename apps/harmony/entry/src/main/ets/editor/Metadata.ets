@@ -1,7 +1,17 @@
 import { api } from '../core/Api';
 import { memCache } from '../core/Cache';
-import { Category, Memo, MemoPage, Tag } from '../core/Models';
+import { Category, Memo, MemoLocation, MemoPage, Tag } from '../core/Models';
 import { ARadius } from '../design/Tokens';
+import {
+  cloneLocation,
+  formatCoordinates,
+  formatLocationLabel,
+  formatLocationSubtitle,
+  LOCATION_ADDRESS_MAX,
+  LOCATION_NAME_MAX,
+  normalizeLocation
+} from './LocationData';
+import { loadRecentLocations } from './LocationService';
 
 const COLORS: string[] = [
   '#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#6366f1'
@@ -31,11 +41,20 @@ export struct Metadata {
   @Link selectedTags: string[];
   @Link relations: Memo[];
   @Link source: string;
+  @Link @Watch('onLocationPropChange') location: MemoLocation | undefined;
   @Prop isPublic: boolean = false;
   @Link dirty: boolean;
   @Link creatingCategory: boolean;
+  @Prop locating: boolean = false;
+  onLocate: () => void = () => {};
+  onPickMap: () => void = () => {};
+  onOverrideLocation: () => void = () => {};
+  onClearLocation: () => void = () => {};
   @State private categories: Category[] = [];
   @State private tags: Tag[] = [];
+  @State private recentLocations: MemoLocation[] = [];
+  @State private locationNameDraft: string = '';
+  @State private locationAddressDraft: string = '';
   @State private panel: string = '';
   @State private tagInput: string = '';
   @State private categoryInput: string = '';
@@ -47,11 +66,31 @@ export struct Metadata {
   @State private searchStatus: string = '';
   private requestId: number = 0;
   private categoryRequest: number = 0;
+  private editingLocationFields: boolean = false;
   private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.syncLocationDrafts();
     this.loadCategories();
     this.loadTags();
+    this.loadRecent();
+  }
+
+  private onLocationPropChange(): void {
+    if (this.editingLocationFields) return;
+    this.syncLocationDrafts();
+  }
+
+  private syncLocationDrafts(): void {
+    this.locationNameDraft = this.location?.name || '';
+    this.locationAddressDraft = this.location?.address || '';
+  }
+
+  private async loadRecent(): Promise<void> {
+    const list = await loadRecentLocations(8);
+    if (!this.disposed && list.length > 0) {
+      this.recentLocations = list;
+    }
   }
 
   aboutToDisappear(): void {
@@ -306,6 +345,164 @@ export struct Metadata {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private applyLocationFieldEdits(nameText: string, addressText: string): void {
+    this.onOverrideLocation();
+    this.editingLocationFields = true;
+    try {
+      const current = this.location;
+      const next: MemoLocation = {};
+      const trimmedName = nameText.trim();
+      const trimmedAddress = addressText.trim();
+      if (trimmedName) next.name = trimmedName;
+      if (trimmedAddress) next.address = trimmedAddress;
+      if (current?.country) next.country = current.country;
+      if (current?.province) next.province = current.province;
+      if (current?.city) next.city = current.city;
+      if (current?.district) next.district = current.district;
+      if (current?.latitude !== undefined && current?.longitude !== undefined) {
+        next.latitude = current.latitude;
+        next.longitude = current.longitude;
+        if (current.coordinateType) next.coordinateType = current.coordinateType;
+      }
+      next.source = current?.source || 'manual';
+      this.location = normalizeLocation(next);
+      this.dirty = true;
+    } finally {
+      this.editingLocationFields = false;
+    }
+  }
+
+  private selectRecentLocation(loc: MemoLocation): void {
+    const cloned = cloneLocation(loc);
+    if (!cloned) return;
+    this.onOverrideLocation();
+    this.location = cloned;
+    this.syncLocationDrafts();
+    this.dirty = true;
+  }
+
+  @Builder
+  private locationPicker() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            if (this.locating) {
+              LoadingProgress().width(15).height(15).color($r('app.color.link'))
+            } else {
+              SymbolGlyph($r('sys.symbol.local')).fontSize(15).fontColor([$r('app.color.link')])
+            }
+            Text(this.locating ? '定位中…' : '当前定位')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.link'))
+          }
+        }
+        .layoutWeight(1)
+        .height(38)
+        .borderRadius(ARadius.sm + 2)
+        .backgroundColor($r('app.color.tint'))
+        .enabled(!this.locating)
+        .onClick(() => this.onLocate())
+
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.map')).fontSize(15).fontColor([$r('app.color.link')])
+            Text('地图选点')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.link'))
+          }
+        }
+        .layoutWeight(1)
+        .height(38)
+        .borderRadius(ARadius.sm + 2)
+        .backgroundColor($r('app.color.tint'))
+        .enabled(!this.locating)
+        .onClick(() => this.onPickMap())
+      }.width('100%')
+
+      if (this.recentLocations.length > 0) {
+        Column({ space: 4 }) {
+          Text('常用地点')
+            .fontSize(12)
+            .fontColor($r('app.color.muted'))
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.recentLocations, (item: MemoLocation, idx: number) => {
+              this.chip(
+                formatLocationLabel(item),
+                formatLocationLabel(this.location) === formatLocationLabel(item),
+                () => this.selectRecentLocation(item)
+              )
+            }, (item: MemoLocation, idx: number) => (item.name || '') + '|' + (item.latitude ?? '') + '|' + idx)
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      TextInput({ text: this.locationNameDraft, placeholder: '地点名称（可手动填写或修改）' })
+        .width('100%')
+        .height(38)
+        .fontSize(13.5)
+        .fontColor($r('app.color.ink'))
+        .placeholderColor($r('app.color.muted'))
+        .backgroundColor($r('app.color.surface_muted'))
+        .borderRadius(ARadius.sm + 2)
+        .maxLength(LOCATION_NAME_MAX)
+        .onChange((text: string) => {
+          this.locationNameDraft = text;
+          this.applyLocationFieldEdits(text, this.locationAddressDraft);
+        })
+
+      TextInput({ text: this.locationAddressDraft, placeholder: '详细地址（可选）' })
+        .width('100%')
+        .height(38)
+        .fontSize(13.5)
+        .fontColor($r('app.color.ink'))
+        .placeholderColor($r('app.color.muted'))
+        .backgroundColor($r('app.color.surface_muted'))
+        .borderRadius(ARadius.sm + 2)
+        .maxLength(LOCATION_ADDRESS_MAX)
+        .onChange((text: string) => {
+          this.locationAddressDraft = text;
+          this.applyLocationFieldEdits(this.locationNameDraft, text);
+        })
+
+      if (this.location) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            if (formatLocationSubtitle(this.location)) {
+              Text(formatLocationSubtitle(this.location))
+                .fontSize(12)
+                .fontColor($r('app.color.muted'))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            if (this.location.latitude !== undefined && this.location.longitude !== undefined) {
+              Text(formatCoordinates(this.location.latitude, this.location.longitude))
+                .fontSize(11.5)
+                .fontColor($r('app.color.muted'))
+                .maxLines(1)
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+          Button('清除位置', { type: ButtonType.Capsule })
+            .fontSize(12)
+            .height(28)
+            .padding({ left: 10, right: 10 })
+            .fontColor($r('app.color.danger'))
+            .backgroundColor($r('app.color.danger_bg'))
+            .onClick(() => {
+              this.locationNameDraft = '';
+              this.locationAddressDraft = '';
+              this.onClearLocation();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 10 })
+  }
+
   @Builder
   private relationPicker() {
     Column({ space: 8 }) {
@@ -423,6 +620,12 @@ export struct Metadata {
       }, (item: Memo) => item.memoId)
       if (this.panel === 'relations') {
         this.relationPicker()
+      }
+      Divider().color($r('app.color.line'))
+
+      this.heading('位置', formatLocationLabel(this.location) || '未添加', 'location')
+      if (this.panel === 'location') {
+        this.locationPicker()
       }
       Divider().color($r('app.color.line'))
 

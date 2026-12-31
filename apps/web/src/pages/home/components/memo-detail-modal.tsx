@@ -6,6 +6,7 @@ import { view } from '@rabjs/react';
 import type { MemoWithAttachmentsDto, MemoListItemDto, AttachmentDto } from '@aimo/dto';
 import * as memoApi from '../../../api/memo';
 import { AttachmentPreviewModal } from '../../../components/attachment-preview-modal';
+import { LocationBadge } from '../../../components/location';
 import { downloadFileFromUrl } from '../../../utils/download';
 import { FileText, Film, Download } from 'lucide-react';
 import { toast } from '../../../services/toast.service';
@@ -89,6 +90,7 @@ export const MemoDetailModal = view((props: MemoDetailModalProps) => {
       createdAt: memo.createdAt,
       updatedAt: memo.updatedAt,
       source: memo.source,
+      location: memo.location,
     });
     onClose();
   };
@@ -277,6 +279,9 @@ export const MemoDetailModal = view((props: MemoDetailModalProps) => {
 
                       {/* Attachments */}
                       {renderAttachments()}
+
+                      {/* Location */}
+                      {memo.location && <LocationBadge location={memo.location} variant="card" />}
 
                       {/* Footer - Date */}
                       <div className="flex items-center gap-2 mt-6">

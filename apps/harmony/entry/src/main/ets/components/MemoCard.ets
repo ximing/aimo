@@ -3,6 +3,8 @@ import { Memo, Attachment, Tag } from '../core/Models'
 import { stamp } from '../core/Feed'
 import { AttachmentView } from './AttachmentView'
 import { ARadius, AType, extractHost, relativeStamp } from '../design/Tokens'
+import { formatLocationLabel, validCoordinate } from '../editor/LocationData'
+import { openLocationOnMap } from '../editor/LocationService'
 
 @Reusable
 @Component
@@ -36,6 +38,23 @@ export struct MemoCard {
     } catch (_) {
       try {
         this.getUIContext().getPromptAction().showToast({ message: '无法打开来源链接' })
+      } catch (_) {}
+    }
+  }
+
+  private async openLocation(): Promise<void> {
+    const loc = this.memo.location
+    if (!loc || !validCoordinate(loc.latitude, loc.longitude)) {
+      this.onOpen(this.memo.memoId)
+      return
+    }
+    try {
+      await openLocationOnMap(this.getUIContext().getHostContext() as common.UIAbilityContext, loc)
+    } catch (err) {
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: (err as Error).message || '无法在地图中打开位置'
+        })
       } catch (_) {}
     }
   }
@@ -182,7 +201,7 @@ export struct MemoCard {
         .alignItems(HorizontalAlign.Start)
       }
 
-      if (this.category || this.memo.tags?.length || this.memo.source) {
+      if (this.category || this.memo.tags?.length || this.memo.source || formatLocationLabel(this.memo.location)) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if (this.category) {
             Row({ space: 4 }) {
@@ -214,6 +233,25 @@ export struct MemoCard {
               .fontSize(11)
               .fontColor($r('app.color.muted'))
               .margin({ right: 6, top: 2, bottom: 2 })
+          }
+          if (formatLocationLabel(this.memo.location)) {
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.local'))
+                .fontSize(10.5)
+                .fontColor([$r('app.color.muted')])
+              Text(formatLocationLabel(this.memo.location))
+                .fontSize(11)
+                .fontColor($r('app.color.muted'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 160 })
+            }
+            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            .backgroundColor($r('app.color.surface_muted'))
+            .borderRadius(ARadius.xs)
+            .margin({ right: 6, top: 2, bottom: 2 })
+            .accessibilityText('查看位置')
+            .onClick(() => this.openLocation())
           }
           if (this.memo.source) {
             Row({ space: 3 }) {

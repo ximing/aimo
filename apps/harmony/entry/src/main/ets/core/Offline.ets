@@ -7,6 +7,7 @@ import { validMemoId, MissingResource, WriteConflict } from './Protocol'
 import { midnight } from '../discover/Discovery'
 import { DraftFile, checkDraft, memoWrite, fileRequestId } from '../editor/EditorData'
 import type { EditorValues } from '../editor/EditorData'
+import { cloneLocation } from '../editor/LocationData'
 
 interface StoredQueue {
   uid: string
@@ -108,6 +109,8 @@ function cloneMemo(m: Memo, includeRelations: boolean = true): Memo {
   if (m.categoryId !== undefined) copy.categoryId = m.categoryId
   if (m.isPublic !== undefined) copy.isPublic = m.isPublic
   if (m.source !== undefined) copy.source = m.source
+  const loc = cloneLocation(m.location)
+  if (loc !== undefined) copy.location = loc
   if (m.relevanceScore !== undefined) copy.relevanceScore = m.relevanceScore
   if (m.similarity !== undefined) copy.similarity = m.similarity
   if (m.attachments !== undefined) copy.attachments = m.attachments.map((a: Attachment): Attachment => cloneAttachment(a))
@@ -134,6 +137,8 @@ export function cloneNote(note: PendingNote): PendingNote {
     relations: note.values.relations.map((r: Memo): Memo => cloneMemo(r, false)),
     files: files
   }
+  const loc = cloneLocation(note.values.location)
+  if (loc !== undefined) values.location = loc
   const copy: PendingNote = {
     key: note.key,
     created: note.created,
@@ -441,6 +446,8 @@ class OfflineStore {
       content: values.content, source: values.source, isPublic: original?.isPublic === true, categoryId: values.categoryId,
       tags: values.tags.slice(), relations: values.relations.slice(), files: files
     }
+    const savedLoc = cloneLocation(values.location)
+    if (savedLoc !== undefined) draft.location = savedLoc
     const note: PendingNote = {
       key: key, created: Date.now(), values: draft, original: original,
       bytes: 0, state: 'waiting', hint: '已存到本机，联网后可同步'
@@ -497,6 +504,7 @@ class OfflineStore {
       uid: uid, memoId: key, pending: true, content: draft.content,
       createdAt: note.created, updatedAt: note.created, type: 'text'
     }
+    if (draft.location !== undefined) pendingMemo.location = cloneLocation(draft.location)
     return pendingMemo
   }
 
@@ -614,6 +622,8 @@ class OfflineStore {
       const saved = result.memo
       if (!saved?.memoId || (saved.uid && saved.uid !== this.uid)) throw new Error()
       saved.source = values.source.trim()
+      const syncedLoc = cloneLocation(values.location)
+      if (saved.location === undefined && syncedLoc !== undefined) saved.location = syncedLoc
       if (!original && values.relations.length && !saved.relations) saved.relations = values.relations
       await this.remove(note)
       this.ensure(epoch)

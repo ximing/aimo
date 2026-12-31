@@ -17,7 +17,7 @@ const platform = url([
   'export const fileUri={FileUri:class { constructor(uri){ this.name=uri.split("/").at(-1) } }}',
   'export const fakeFiles = new Map()',
   'export const io = { ...fs, accessSync:fs.existsSync, listFileSync:fs.readdirSync,',
-  ' OpenMode:{CREATE:64, WRITE_ONLY:1, READ_ONLY:0},',
+  ' OpenMode:{CREATE:64, WRITE_ONLY:1, READ_ONLY:0, TRUNC:512}, fsync:async fd=>fs.fsyncSync(fd),',
   ' readTextSync:p=>fs.readFileSync(p,"utf8"), mkdirSync:p=>fs.mkdirSync(p,{recursive:true}),',
   ' openSync:(p,mode)=>({fd:fs.openSync(fakeFiles.get(p) || p,mode ? "w":"r")}),',
   ' open:async (p,mode)=>({fd:fs.openSync(fakeFiles.get(p) || p,mode ? "w":"r")}),',
@@ -28,7 +28,10 @@ const platform = url([
   ' rename:async (a,b)=>fs.renameSync(a,b), unlink:async p=>fs.unlinkSync(p) }',
 ].join('\n'))
 const { io, fakeFiles, receipts } = await import(platform)
-const data = url(source('editor/EditorData').replace("'../core/Protocol'", "'" + url(source('core/Protocol')) + "'"))
+const locationData = url(source('editor/LocationData'))
+const data = url(source('editor/EditorData')
+  .replace("'../core/Protocol'", "'" + url(source('core/Protocol')) + "'")
+  .replace("'./LocationData'", "'" + locationData + "'"))
 function prepare(name) {
   return source('editor/' + name)
     .replace(/^import .* from '@kit\..*$/gm,'')
@@ -36,6 +39,7 @@ function prepare(name) {
     .replace("'../core/Offline'", "'" + platform + "'")
     .replace("'../core/ImageUtil'", "'" + platform + "'")
     .replace("'./EditorData'", "'" + data + "'")
+    .replace("'./LocationData'", "'" + locationData + "'")
     .replace(/^/, 'import { io as fs, fileUri, util } from "' + platform + '";\n')
 }
 const fileCode = url(prepare('ImportFiles'))
@@ -112,7 +116,7 @@ test('failed atomic replacement preserves the last durable version, reports miss
   const restored = new DraftStore(path,'user').read()
   assert.equal(restored.missing,1)
   assert.equal(restored.values.content,form().content)
-  assert.deepEqual(readdirSync(join(path,'aimo-drafts-user')),['m-.json'])
+  assert.deepEqual(readdirSync(join(path,'aimo-drafts-user')).sort(),['latest','m-.json'])
 })
 
 test('external inputs cannot provide private paths, traverse folders, or remove originals', async t => {
@@ -202,7 +206,10 @@ const {Editor, mock} = await import(url([
   'import {DraftStore} from "' + storeCode + '"',
   'import {disposeImport} from "' + fileCode + '"',
   'import {DraftFile,checkDraft} from "' + data + '"',
+  'import {cloneLocation} from "' + locationData + '"',
   'export const mock={}',
+  'const locateCurrentPosition=(...args)=>mock.locate(...args)',
+  'const pickLocationOnMap=(...args)=>mock.pick(...args)',
   'function saveDraft(...args){ return mock.save(...args) }',
   'const discardRecording=disposeImport',
   'class VoiceCapture {}',
@@ -378,5 +385,184 @@ test('sync clear right before commit never lets drainAsync resurrect the draft o
     assert.deepEqual(readdirSync(join(dir, 'aimo-drafts-user')), [])
   } finally {
     io.close = origClose
+  }
+})
+
+test('continuous typing is checkpointed every two seconds and a stale acknowledgement cannot mark later edits saved', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const subject = editor(folder(t))
+  const versions = []
+  const first = Promise.withResolvers()
+  subject.store.writeAsync = async snapshot => {
+    versions.push(snapshot.content.length)
+    if (versions.length === 1) await first.promise
+  }
+  subject.dirty = true
+  for (let i = 0; i < 100; i++) {
+    subject.content += '字'
+    subject.changed()
+    if (i === 10) {
+      first.resolve()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(subject.localState, '正在保存草稿…')
+    }
+    t.mock.timers.tick(200)
+  }
+  assert.deepEqual(versions, [10,20,30,40,50,60,70,80,90,100])
+  subject.content += '。'
+  subject.changed()
+  t.mock.timers.tick(499)
+  assert.equal(versions.length, 10)
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(subject.localState, '草稿已存到本机')
+  assert.equal(versions.at(-1), 101)
+  subject.aboutToDisappear()
+  t.mock.timers.tick(4000)
+  assert.equal(versions.length, 11)
+})
+
+test('a slow active checkpoint remains recoverable if a newer queued write fails', async t => {
+  const dir = folder(t)
+  const store = new DraftStore(dir, 'user')
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const sync = io.fsync
+  let count = 0
+  try {
+    io.fsync = async fd => {
+      if (++count !== 1) throw new Error('disk full')
+      started.resolve()
+      await release.promise
+      await sync(fd)
+    }
+    const current = store.writeAsync({...form(), content:'checkpoint'})
+    await started.promise
+    const next = store.writeAsync({...form(), content:'later'})
+    release.resolve()
+    await current
+    await assert.rejects(next, /草稿写入失败/)
+    assert.equal(new DraftStore(dir,'user').read().values.content, 'checkpoint')
+  } finally {
+    io.fsync = sync
+  }
+})
+
+test('latest draft uses an account-scoped hint and repairs corrupt or handed-off entries by scanning', t => {
+  const dir = folder(t)
+  const path = join(dir, 'aimo-drafts-user')
+  const a = new DraftStore(dir,'user',{memoId:'one',updatedAt:1})
+  const b = new DraftStore(dir,'user',{memoId:'two',updatedAt:2})
+  a.write(form())
+  b.write(form())
+  const list = io.listFileSync
+  let scans = 0
+  io.listFileSync = folder => { scans++; return list(folder) }
+  try {
+    assert.equal(latestDraft(dir,'user'), 'two')
+    assert.equal(scans, 0)
+    receipts.add(b.draftId)
+    assert.equal(latestDraft(dir,'user'), 'one')
+    assert.equal(scans, 1)
+    assert.equal(existsSync(join(path, 'm-two.json')), false)
+    writeFileSync(join(path, 'latest'), '{invalid')
+    assert.equal(latestDraft(dir,'user'), 'one')
+    assert.equal(scans, 2)
+    assert.equal(latestDraft(dir,'user'), 'one')
+    assert.equal(scans, 2)
+    assert.equal(latestDraft(dir,'another'), undefined)
+  } finally {
+    receipts.delete(b.draftId)
+    io.listFileSync = list
+  }
+})
+
+test('queue handoff defers cleanup of a managed attachment until the cancelled recognition upload settles', async t => {
+  const dir = folder(t)
+  for (const succeed of [true, false]) {
+    const file = new DraftFile(storagePath(dir,'file.jpg'), 'file.jpg', 'image/jpeg', '', true)
+    writeFileSync(file.uri, 'input')
+    const gate = Promise.withResolvers()
+    file.uploading = gate.promise
+    const store = new DraftStore(dir,'user')
+    store.write({...form(), files:[file]})
+    store.clear([file])
+    assert.equal(existsSync(file.uri), true)
+    if (succeed) gate.resolve('id')
+    else gate.reject(new Error('network'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(existsSync(file.uri), false)
+  }
+})
+
+test('clear, manual edits or a newer location invalidate both late position and map callbacks', async t => {
+  const subject = editor(folder(t))
+  subject.location = {name:'old'}
+  for (const action of ['locateCurrent','pickOnMap']) {
+    const gate = Promise.withResolvers()
+    mock.locate = mock.pick = () => gate.promise
+    const pending = subject[action]()
+    assert.equal(subject.busy(), true)
+    subject.clearLocation()
+    assert.equal(subject.busy(), false)
+    if (action === 'locateCurrent') gate.resolve({name:'stale'})
+    else gate.reject(new Error('stale'))
+    await pending
+    assert.equal(subject.location, undefined)
+    assert.equal(subject.error, '')
+    assert.equal(subject.progress, '')
+    assert.equal(subject.busy(), false)
+  }
+  const first = Promise.withResolvers()
+  mock.locate = () => first.promise
+  const stale = subject.locateCurrent()
+  subject.cancelLocation()
+  subject.location = {name:'manual'}
+  const second = Promise.withResolvers()
+  mock.locate = () => second.promise
+  const current = subject.locateCurrent()
+  first.resolve({name:'outdated'})
+  await stale
+  assert.equal(subject.locating, true)
+  assert.equal(subject.location.name,'manual')
+  second.resolve({name:'latest'})
+  await current
+  assert.equal(subject.busy(), false)
+  subject.saving = true
+  subject.clearLocation()
+  assert.equal(subject.location.name,'latest')
+  subject.saving = false
+  subject.aboutToDisappear()
+})
+
+test('a late recording can join the reopened draft but cannot overwrite new text or revive a discard', async t => {
+  for (const action of ['editing', 'discard', 'closed']) {
+    const discard = action === 'discard'
+    const dir = folder(t)
+    const subject = editor(dir)
+    const audio = new DraftFile(storagePath(dir, 'voice.m4a'), 'voice.m4a', 'audio/mp4', '', true)
+    writeFileSync(audio.uri, 'recording')
+    const finish = Promise.withResolvers()
+    subject.capture.finish = async () => finish.promise
+    subject.content = 'first'
+    subject.dirty = true
+    subject.recording = true
+    subject.aboutToDisappear()
+    const reopened = editor(dir)
+    reopened.content = 'newer'
+    reopened.dirty = true
+    reopened.controller.background()
+    if (discard) reopened.clearLocal()
+    if (action === 'closed') reopened.aboutToDisappear()
+    finish.resolve(audio)
+    await new Promise(resolve => setImmediate(resolve))
+    const current = new DraftStore(dir, 'user').read()
+    if (discard) {
+      assert.equal(current, undefined)
+      assert.equal(existsSync(audio.uri), false)
+    } else {
+      assert.equal(current.values.content, 'newer')
+      assert.equal(current.values.files[0].uri, audio.uri)
+    }
   }
 })

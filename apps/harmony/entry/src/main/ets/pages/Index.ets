@@ -62,13 +62,14 @@ struct Index {
         if (generation !== this.generation) return
         const cached = api.restoredUser()
         if (cached) {
-          this.enter(cached, true)
+          await this.enter(cached, true)
+          if (generation !== this.generation) return
           syncPush(cached.uid).catch(() => {})
           this.refreshProfile(generation, cached.uid)
         } else {
           const profile = await api.get<User>('/user/info')
           if (!profile?.uid) throw new Error('账户信息不完整')
-          if (generation === this.generation) this.enter(profile)
+          if (generation === this.generation) await this.enter(profile)
         }
       } else if (generation === this.generation) {
         await clearWidgets(this.context())
@@ -77,7 +78,7 @@ struct Index {
       if (generation !== this.generation) return
       const previous = api.restoredUser()
       if (previous) {
-        this.enter(previous, true)
+        await this.enter(previous, true)
       } else {
         this.failure = errorText(err as Error)
       }
@@ -97,18 +98,26 @@ struct Index {
     }
   }
 
-  private enter(user: User, disconnected: boolean = false): void {
+  private async enter(user: User, disconnected: boolean = false): Promise<void> {
+    const generation = this.generation
     memCache.setOwner(user.uid)
-    offline.open(this.context().filesDir, user.uid)
+    // Keep editor/draft recovery unmounted until the journal and account are verified.
+    const ready = offline.open(this.context().filesDir, user.uid)
+    if (!disconnected) {
+      await api.bindProfile(user).catch(() => this.toast('无法保存离线登录信息'))
+    }
+    await ready
+    if (generation !== this.generation) return
     this.user = user
-    if (disconnected) return
-    api.bindProfile(user).catch(() => this.toast('无法保存离线登录信息'))
-    syncPush(user.uid).catch(() => {})
+    if (!disconnected) syncPush(user.uid).catch(() => {})
   }
 
   private async login(user: User): Promise<void> {
     const generation = ++this.generation
-    this.enter(user)
+    this.loading = true
+    await this.enter(user)
+    if (generation !== this.generation) return
+    this.loading = false
     try {
       const full = await api.get<User>('/user/info')
       if (generation === this.generation && full.uid === user.uid) {

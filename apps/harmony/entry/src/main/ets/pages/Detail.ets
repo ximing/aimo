@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit'
+import { pasteboard } from '@kit.BasicServicesKit'
 import { api, Unreachable } from '../core/Api'
 import { offline } from '../core/Offline'
 import { Memo, MemoPage, Category, Attachment, Tag } from '../core/Models'
@@ -9,6 +10,8 @@ import { DetailSkeleton, SkeletonBar } from '../design/Skeleton'
 import { EmptyState, IconBtn } from '../design/UiKit'
 import { ARadius, ASize, AType, extractHost } from '../design/Tokens'
 import { AScroll } from '../design/Scrolling'
+import { formatLocationLabel, formatLocationSubtitle, validCoordinate } from '../editor/LocationData'
+import { openLocationOnMap } from '../editor/LocationService'
 
 class LinksController {
   loadMore: () => void = () => {}
@@ -210,6 +213,34 @@ export struct Detail {
     }
   }
 
+  private async openLocation(): Promise<void> {
+    if (!this.memo?.location) return
+    if (!validCoordinate(this.memo.location.latitude, this.memo.location.longitude)) {
+      await this.copyLocation()
+      return
+    }
+    try {
+      await openLocationOnMap(this.context(), this.memo.location)
+    } catch (err) {
+      this.toast((err as Error).message || '无法在地图中打开位置')
+    }
+  }
+
+  private async copyLocation(): Promise<void> {
+    const loc = this.memo?.location
+    if (!loc) return
+    const text = [loc.name, loc.address].filter((v?: string) => !!(v && v.trim())).join(' ') ||
+      formatLocationLabel(loc)
+    if (!text) return
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)
+      await pasteboard.getSystemPasteboard().setData(data)
+      this.toast('位置已复制')
+    } catch (_) {
+      this.toast('复制失败')
+    }
+  }
+
   private action(name: string): void {
     if (this.memo) this.onAction(name, this.memo)
   }
@@ -282,6 +313,39 @@ export struct Detail {
             compact: false,
             onSelect: (items: Attachment[], index: number) => this.onMedia(items, index)
           })
+        }
+
+        if (formatLocationLabel(note.location)) {
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.local'))
+              .fontSize(17)
+              .fontColor([$r('app.color.accent')])
+            Column({ space: 2 }) {
+              Text(formatLocationLabel(note.location))
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ink'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (formatLocationSubtitle(note.location)) {
+                Text(formatLocationSubtitle(note.location))
+                  .fontSize(11.5)
+                  .fontColor($r('app.color.muted'))
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            if (validCoordinate(note.location?.latitude, note.location?.longitude)) {
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.muted')])
+            }
+          }
+          .width('100%')
+          .padding({ left: 13, right: 13, top: 10, bottom: 10 })
+          .backgroundColor($r('app.color.paper'))
+          .borderRadius(ARadius.md)
+          .border({ width: 0.8, color: $r('app.color.line') })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => this.openLocation())
         }
 
         if (note.source) {

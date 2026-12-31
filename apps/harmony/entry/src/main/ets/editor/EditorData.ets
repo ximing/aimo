@@ -1,5 +1,6 @@
-import type { Attachment, Memo } from '../core/Models';
+import type { Attachment, Memo, MemoLocation } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
+import { LOCATION_ADDRESS_MAX, LOCATION_NAME_MAX, normalizeLocation, sameLocation, validCoordinate } from './LocationData';
 
 // Per selection only. Existing notes and repeated picks may exceed this number.
 export const PICK_BATCH = 9;
@@ -68,6 +69,7 @@ export interface EditorValues {
   tags: string[];
   relations: Memo[];
   files: DraftFile[];
+  location?: MemoLocation;
 }
 
 export interface MemoWrite {
@@ -81,6 +83,7 @@ export interface MemoWrite {
   tags?: string[];
   relationIds?: string[];
   attachments?: string[];
+  location?: MemoLocation | null;
 }
 
 export function appendRecognized(content: string, text: string): string {
@@ -98,6 +101,20 @@ export function checkDraft(draft: EditorValues): void {
   const url = draft.source.trim();
   if (url.length > 500 || (url && !/^https?:\/\/[^\s/?#]+([/?#][^\s]*)?$/i.test(url))) {
     throw new Error('来源应为有效的 http 或 https 链接，最长 500 字符');
+  }
+  if (draft.location) {
+    const loc = draft.location;
+    if ((loc.name || '').trim().length > LOCATION_NAME_MAX) {
+      throw new Error('位置名称最长 200 字符');
+    }
+    if ((loc.address || '').trim().length > LOCATION_ADDRESS_MAX) {
+      throw new Error('详细地址最长 500 字符');
+    }
+    const hasLat = loc.latitude !== undefined;
+    const hasLng = loc.longitude !== undefined;
+    if ((hasLat || hasLng) && !validCoordinate(loc.latitude, loc.longitude)) {
+      throw new Error('位置坐标无效，请重新定位或选点');
+    }
   }
 }
 
@@ -135,6 +152,11 @@ export function memoWrite(draft: EditorValues, original?: Memo): MemoWrite {
   const related = draft.relations.map((item: Memo) => item.memoId);
   if (!original || !sameList(related, (original.relations || []).map((item: Memo) => item.memoId))) {
     body.relationIds = related;
+  }
+  const nextLocation = normalizeLocation(draft.location);
+  const prevLocation = normalizeLocation(original?.location);
+  if (!sameLocation(nextLocation, prevLocation)) {
+    body.location = nextLocation ?? null;
   }
   return body;
 }

@@ -38,6 +38,7 @@ import {
 import { backfillMemoVectorsMigration } from './018-backfill-memo-vectors.js';
 import { addDeletedAtMigration } from './019-add-deleted-at.js';
 import { addDeletedAtToMemosMigration } from './020-add-memo-deleted-at.js';
+import { addLocationToMemosMigration } from './021-add-memo-location.js';
 
 import type { Migration } from '../types.js';
 
@@ -119,6 +120,9 @@ export const ALL_MIGRATIONS: Migration[] = [
 
   // Version 20: Add deletedAt field specifically to memos table (since v19 uses _all_tables)
   addDeletedAtToMemosMigration,
+
+  // Version 21: Add location field to memos table
+  addLocationToMemosMigration,
 
   // Add future migrations here
   // Example:

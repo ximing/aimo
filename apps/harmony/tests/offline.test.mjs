@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 
 // Exercise the production API, editor and journal together. Native file descriptors
 // use a real temporary directory. The network and device keystore are isolated.
-const sources = ['core/Models', 'core/Protocol', 'discover/Discovery', 'editor/EditorData',
+const sources = ['core/Models', 'core/Protocol', 'discover/Discovery', 'editor/LocationData', 'editor/EditorData',
   'core/Api', 'core/OfflineIO', 'core/Offline', 'editor/EditorRequests'].map(name =>
   disk.readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8'))
 const compiled = stripTypeScriptTypes(sources.join('\n').replace(/^(?:import .*|@Concurrent)$/gm, '') + '\nexport {Client}')

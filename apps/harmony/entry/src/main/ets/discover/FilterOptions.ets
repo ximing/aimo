@@ -94,12 +94,12 @@ export struct FilterOptions {
         return
       }
     }
+    const epoch = memCache.epoch()
     try {
       const categories = (await api.get<Categories>('/categories')).categories
-      memCache.set<Category[]>('categories', categories, 2 * 60 * 1000)
-      if (!this.disposed && gen === this.loadGen) {
-        this.categories = categories
-      }
+      if (this.disposed || gen !== this.loadGen || epoch !== memCache.epoch()) return
+      memCache.set<Category[]>('categories', categories, 2 * 60 * 1000, epoch)
+      this.categories = categories
     } catch {
       if (!this.disposed && gen === this.loadGen) {
         this.failed = true
@@ -123,17 +123,17 @@ export struct FilterOptions {
         return
       }
     }
+    const epoch = memCache.epoch()
     try {
       const tags = (await api.get<Tags>('/tags')).tags
         .sort((a: Tag, b: Tag) => a.name.localeCompare(b.name, 'zh-CN'))
-      memCache.set<Tag[]>('tags', tags, 2 * 60 * 1000)
-      if (!this.disposed && gen === this.loadGen) {
-        this.tags = tags
-        // The list endpoint resolves names, so don't submit outdated names after a rename or deletion.
-        const selected = this.tags.filter((tag: Tag) => this.draft.tagIds.includes(tag.tagId))
-        this.draft.tagIds = selected.map((tag: Tag) => tag.tagId)
-        this.draft.tagNames = selected.map((tag: Tag) => tag.name)
-      }
+      if (this.disposed || gen !== this.loadGen || epoch !== memCache.epoch()) return
+      memCache.set<Tag[]>('tags', tags, 2 * 60 * 1000, epoch)
+      this.tags = tags
+      // The list endpoint resolves names, so don't submit outdated names after a rename or deletion.
+      const selected = this.tags.filter((tag: Tag) => this.draft.tagIds.includes(tag.tagId))
+      this.draft.tagIds = selected.map((tag: Tag) => tag.tagId)
+      this.draft.tagNames = selected.map((tag: Tag) => tag.name)
     } catch {
       if (!this.disposed && gen === this.loadGen) {
         this.failed = true

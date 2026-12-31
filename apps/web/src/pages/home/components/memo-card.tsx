@@ -19,6 +19,7 @@ import {
   Sparkles,
   Quote,
 } from 'lucide-react';
+import { LocationBadge } from '../../../components/location';
 import { RelatedMemosModal } from './related-memos-modal';
 import { ConfirmDeleteModal } from './confirm-delete-modal';
 import { MemoEditorForm } from '../../../components/memo-editor-form';
@@ -440,6 +441,8 @@ export const MemoCard = view(({ memo, onQuote, onMemoClick }: MemoCardProps) => 
                     公开
                   </a>
                 )}
+                {/* Location Badge */}
+                {memo.location && <LocationBadge location={memo.location} variant="pill" />}
                 {/* Source URL */}
                 {memo.source && (
                   <a

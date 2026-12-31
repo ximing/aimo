@@ -5,6 +5,7 @@ import { Calendar, FileText, Film, Download, ArrowLeft, Tag } from 'lucide-react
 import type { AttachmentDto, PublicMemoDto } from '@aimo/dto';
 import * as memoApi from '../../api/memo';
 import { AttachmentPreviewModal } from '../../components/attachment-preview-modal';
+import { LocationBadge } from '../../components/location';
 import { downloadFileFromUrl } from '../../utils/download';
 import { toast } from '../../services/toast.service';
 import { AttachmentService } from '../../services/attachment.service';
@@ -280,6 +281,13 @@ export const SharePage = view(({ memoId: propMemoId }: { memoId?: string }) => {
 
               {/* Attachments */}
               {renderAttachments()}
+
+              {/* Location */}
+              {memo.location && (
+                <div className="mt-4">
+                  <LocationBadge location={memo.location} variant="card" />
+                </div>
+              )}
             </div>
 
             {/* Year tag */}

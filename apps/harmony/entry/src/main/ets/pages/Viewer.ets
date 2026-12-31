@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit'
+import { window } from '@kit.ArkUI'
 import type { media } from '@kit.MediaKit'
 import { picker, fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
@@ -7,6 +8,7 @@ import { mediaUrl } from '../core/Protocol'
 import { briefSize } from '../core/Feed'
 import { api, DownloadHandle, RequestCanceled } from '../core/Api'
 import { audioPlayer, createAudioPlayer } from '../core/AudioPlayer'
+import { paintChrome, resourceColor } from '../design/Chrome'
 import { ARadius, ASize, formatClock } from '../design/Tokens'
 
 @Component
@@ -363,6 +365,8 @@ export struct Viewer {
   private saveCanceled: boolean = false
 
   aboutToAppear(): void {
+    AppStorage.setOrCreate('chrome.viewer', true)
+    this.paintBars('#FF0A0D0E', '#FFF2F4F5')
     audioPlayer.pause()
     this.index = Math.max(0, Math.min(this.initial, Math.max(0, this.files.length - 1)))
     this.urls = this.files.map((f: Attachment) => mediaUrl(f.url))
@@ -382,6 +386,27 @@ export struct Viewer {
     this.cancelSave()
     this.exitVideoFullscreen = undefined
     this.controller.back = () => {}
+    AppStorage.setOrCreate('chrome.viewer', false)
+    this.restoreBars()
+  }
+
+  private paintBars(background: string, content: string): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      window.getLastWindow(ctx).then((win: window.Window) => {
+        const viewer = AppStorage.get<boolean>('chrome.viewer') === true
+        if ((background === '#FF0A0D0E') !== viewer) return
+        paintChrome(win, background, content)
+      }).catch(() => {})
+    } catch (_) {}
+  }
+
+  private restoreBars(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      const manager = ctx.resourceManager
+      this.paintBars(resourceColor(manager.getColorByNameSync('paper')), resourceColor(manager.getColorByNameSync('ink')))
+    } catch (_) {}
   }
 
   private cancelSave(): void {

@@ -42,6 +42,19 @@ export interface Category {
   updatedAt?: number
 }
 
+export interface MemoLocation {
+  name?: string
+  address?: string
+  country?: string
+  province?: string
+  city?: string
+  district?: string
+  latitude?: number
+  longitude?: number
+  coordinateType?: string
+  source?: string
+}
+
 export interface Memo {
   pending?: boolean
   memoId: string
@@ -51,6 +64,7 @@ export interface Memo {
   categoryId?: string
   isPublic?: boolean
   source?: string
+  location?: MemoLocation
   attachments?: Attachment[]
   relations?: Memo[]
   tags?: Tag[]

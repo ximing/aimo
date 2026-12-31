@@ -1,11 +1,13 @@
 import { common } from '@kit.AbilityKit';
-import { Attachment, Memo, Tag } from '../core/Models';
+import { Attachment, Memo, MemoLocation, Tag } from '../core/Models';
 import { appendRecognized, checkDraft, DraftFile, EditorValues, PICK_BATCH } from './EditorData';
 import { discardRecording, pickFiles, VoiceCapture } from './EditorMedia';
 import { recognizeImage, saveDraft, transcribe } from './EditorRequests';
 import { copySelection, disposeImport, thumbnail } from './ImportFiles';
 import { DraftStore } from './DraftStore';
 import { droppable, dropFiles } from './FileDrop';
+import { cloneLocation, formatLocationLabel, formatLocationSubtitle } from './LocationData';
+import { locateCurrentPosition, pickLocationOnMap } from './LocationService';
 import { Metadata } from './Metadata';
 import { ARadius, ASize, fileBadge } from '../design/Tokens';
 import { AScroll } from '../design/Scrolling';
@@ -32,6 +34,7 @@ export struct Editor {
 
   @State @Watch('changed') private content: string = '';
   @State @Watch('changed') private source: string = '';
+  @State @Watch('changed') private location: MemoLocation | undefined = undefined;
   @State @Watch('changed') private categoryId: string = '';
   @State @Watch('changed') private tags: string[] = [];
   @State @Watch('changed') private relations: Memo[] = [];
@@ -40,6 +43,7 @@ export struct Editor {
   @State private progress: string = '';
   @State private dirty: boolean = false;
   @State private saving: boolean = false;
+  @State private locating: boolean = false;
   @State private recording: boolean = false;
   @State private seconds: number = 0;
   @State private recognizing: boolean = false;
@@ -54,6 +58,7 @@ export struct Editor {
   private closing?: EditorValues;
   private finalizing: boolean = false;
   private timer: number = -1;
+  private maxWaitTimer: number = -1;
   private tracking: boolean = false;
   private disposed: boolean = false;
   private confirming: boolean = false;
@@ -62,6 +67,7 @@ export struct Editor {
   private clock: number = -1;
   private generation: number = 0;
   private recognizeGeneration: number = 0;
+  private locationSeq: number = 0;
   private recognizeLabel: string = '';
   private flushSeq: number = 0;
 
@@ -70,6 +76,7 @@ export struct Editor {
     if (existing) {
       this.content = existing.content;
       this.source = existing.source || '';
+      this.location = cloneLocation(existing.location);
       this.categoryId = existing.categoryId || '';
       this.tags = (existing.tags || []).map((tag: Tag) => tag.name);
       this.relations = (existing.relations || []).slice();
@@ -88,11 +95,20 @@ export struct Editor {
     try {
       this.store = new DraftStore(this.context().filesDir, this.uid, this.memo, this.recoverId);
       const recovered = this.store.read(this.memo);
+      this.store.claimRecording((clip: DraftFile): boolean => {
+        if (this.disposed) return this.store?.appendToClosedDraft(clip) ?? false;
+        if (!this.tracking || this.saving) return false;
+        this.files = this.files.concat([clip]);
+        this.dirty = true;
+        this.flush();
+        return true;
+      });
       if (!recovered && !existing && this.recoverId) throw new Error('未找到可恢复的草稿');
       if (recovered) {
         const draft = recovered.values;
         this.content = draft.content;
         this.source = draft.source;
+        this.location = cloneLocation(draft.location);
         this.categoryId = draft.categoryId;
         this.tags = draft.tags;
         this.relations = draft.relations;
@@ -133,12 +149,16 @@ export struct Editor {
 
   aboutToDisappear(): void {
     this.flush();
-    if (this.tracking && (this.recording || this.finalizing)) this.closing = this.values();
+    if (this.tracking && (this.recording || this.finalizing)) {
+      this.closing = this.values();
+      this.store?.deferRecording();
+    }
     if (this.recording) this.stopVoice(this.tracking, false);
     this.tracking = false;
     this.disposed = true;
     this.generation++;
     this.recognizeGeneration++;
+    this.locationSeq++;
     this.controller.back = () => {};
     this.controller.save = () => {};
     this.controller.background = () => {};
@@ -147,30 +167,47 @@ export struct Editor {
   }
 
   private values(): EditorValues {
-    return {
+    const out: EditorValues = {
       content: this.content, source: this.source, isPublic: this.memo?.isPublic === true, categoryId: this.categoryId,
       tags: this.tags, relations: this.relations, files: this.files
     };
+    const loc = cloneLocation(this.location);
+    if (loc) out.location = loc;
+    return out;
   }
 
   private changed(): void {
     if (!this.tracking || this.disposed || this.saving) return;
+    // Invalidate any in-flight acknowledgement immediately, even while debouncing.
+    this.flushSeq++;
     if (this.timer !== -1) clearTimeout(this.timer);
     this.localState = '正在保存草稿…';
+    if (this.maxWaitTimer === -1) {
+      this.maxWaitTimer = setTimeout(() => {
+        this.flushAsync();
+      }, 2000);
+    }
     this.timer = setTimeout(() => {
       this.flushAsync();
     }, 500);
   }
 
-  private async flushAsync(): Promise<void> {
+  private cancelFlushTimers(): void {
+    if (this.timer !== -1) clearTimeout(this.timer);
+    if (this.maxWaitTimer !== -1) clearTimeout(this.maxWaitTimer);
     this.timer = -1;
+    this.maxWaitTimer = -1;
+  }
+
+  private async flushAsync(): Promise<void> {
+    this.cancelFlushTimers();
     if (!this.tracking || !this.dirty || this.saving || this.disposed) return;
     const store = this.store;
     if (!store) {
       this.localState = '草稿未保存，请检查本机空间';
       return;
     }
-    const seq = ++this.flushSeq;
+    const seq = this.flushSeq;
     const snapshot = this.values();
     try {
       await store.writeAsync(snapshot);
@@ -185,8 +222,7 @@ export struct Editor {
   }
 
   private flush(): boolean {
-    if (this.timer !== -1) clearTimeout(this.timer);
-    this.timer = -1;
+    this.cancelFlushTimers();
     this.flushSeq++;
     if (!this.tracking || !this.dirty || this.saving) return true;
     try {
@@ -203,8 +239,7 @@ export struct Editor {
   private clearLocal(): void {
     if (!this.tracking) return;
     this.tracking = false;
-    if (this.timer !== -1) clearTimeout(this.timer);
-    this.timer = -1;
+    this.cancelFlushTimers();
     this.flushSeq++;
     try {
       if (this.store) this.store.clear(this.files);
@@ -264,7 +299,7 @@ export struct Editor {
   }
 
   private busy(): boolean {
-    return this.loadFailed || this.saving || this.creatingCategory || this.recording ||
+    return this.loadFailed || this.saving || this.creatingCategory || this.recording || this.locating ||
       (!!this.progress && (!this.recognizing || this.progress !== this.recognizeLabel));
   }
 
@@ -368,6 +403,10 @@ export struct Editor {
       await this.startVoice();
       return;
     }
+    if (mode === 'location') {
+      await this.chooseLocationMode();
+      return;
+    }
     const generation = ++this.generation;
     this.progress = '正在选择附件…';
     try {
@@ -432,6 +471,109 @@ export struct Editor {
     }
   }
 
+  private cancelLocation(): void {
+    if (!this.locating) return;
+    this.locationSeq++;
+    this.locating = false;
+    this.progress = this.recognizing ? this.recognizeLabel : '';
+  }
+
+  private clearLocation(): void {
+    if (this.saving || this.disposed) return;
+    this.cancelLocation();
+    this.location = undefined;
+    this.dirty = true;
+    this.flush();
+  }
+
+  private async chooseLocationMode(): Promise<void> {
+    if (this.busy() || this.disposed) {
+      return;
+    }
+    try {
+      const choice = this.location ?
+        await this.getUIContext().getPromptAction().showActionMenu({
+          title: '位置信息',
+          buttons: [
+            { text: '获取当前位置', color: $r('app.color.accent') },
+            { text: '地图选点', color: $r('app.color.accent') },
+            { text: '清除位置', color: $r('app.color.danger') }
+          ]
+        }) :
+        await this.getUIContext().getPromptAction().showActionMenu({
+          title: '添加位置',
+          buttons: [
+            { text: '获取当前位置', color: $r('app.color.accent') },
+            { text: '地图选点', color: $r('app.color.accent') }
+          ]
+        });
+      if (this.disposed) return;
+      if (choice.index === 0) {
+        await this.locateCurrent();
+      } else if (choice.index === 1) {
+        await this.pickOnMap();
+      } else if (choice.index === 2 && this.location) {
+        this.clearLocation();
+      }
+    } catch {
+      // User dismissed the action menu.
+    }
+  }
+
+  private async locateCurrent(): Promise<void> {
+    if (this.busy() || this.disposed) {
+      return;
+    }
+    const seq = ++this.locationSeq;
+    this.locating = true;
+    this.error = '';
+    this.progress = '正在获取当前位置…';
+    try {
+      const loc = await locateCurrentPosition(this.context(), () => !this.disposed && seq === this.locationSeq);
+      if (!this.disposed && seq === this.locationSeq) {
+        this.location = loc;
+        this.dirty = true;
+        this.flush();
+      }
+    } catch (error) {
+      if (!this.disposed && seq === this.locationSeq) {
+        this.error = (error as Error).message || '定位失败，请检查位置权限和定位开关';
+      }
+    } finally {
+      if (!this.disposed && seq === this.locationSeq) {
+        this.locating = false;
+        this.progress = this.recognizing ? this.recognizeLabel : '';
+      }
+    }
+  }
+
+  private async pickOnMap(): Promise<void> {
+    if (this.busy() || this.disposed) {
+      return;
+    }
+    const seq = ++this.locationSeq;
+    this.locating = true;
+    this.error = '';
+    this.progress = '正在打开地图选点…';
+    try {
+      const picked = await pickLocationOnMap(this.context(), this.location, () => !this.disposed && seq === this.locationSeq);
+      if (!this.disposed && seq === this.locationSeq && picked) {
+        this.location = picked;
+        this.dirty = true;
+        this.flush();
+      }
+    } catch (error) {
+      if (!this.disposed && seq === this.locationSeq) {
+        this.error = (error as Error).message || '无法打开地图选点，请稍后重试';
+      }
+    } finally {
+      if (!this.disposed && seq === this.locationSeq) {
+        this.locating = false;
+        this.progress = this.recognizing ? this.recognizeLabel : '';
+      }
+    }
+  }
+
   private async startVoice(): Promise<void> {
     this.progress = '准备录音…';
     this.capture = new VoiceCapture();
@@ -478,17 +620,13 @@ export struct Editor {
     const clip = await this.capture.finish(keep);
     this.finalizing = false;
     if (this.disposed) {
-      if (!clip) return;
-      // A session expiry may destroy the view while the recorder is still finalizing.
-      // Keep the result with the original account unless the user explicitly discarded it.
+      // A reopened editor may now own this draft. Never restore a stale snapshot over it.
       if (this.closing && this.store) {
         try {
-          this.closing.files = this.closing.files.concat([clip]);
-          this.store.write(this.closing);
-          return;
+          if (this.store.finishRecording(clip, this.closing)) return;
         } catch {}
       }
-      await discardRecording(clip);
+      if (clip) await discardRecording(clip);
       return;
     }
     this.progress = this.recognizing ? this.recognizeLabel : '';
@@ -551,13 +689,7 @@ export struct Editor {
     }
     this.files = this.files.filter((entry: DraftFile) => entry.key !== file.key);
     this.dirty = true;
-    if (this.flush()) {
-      if (file.uploading) {
-        file.uploading.then(() => disposeImport(file), () => disposeImport(file));
-      } else {
-        disposeImport(file);
-      }
-    }
+    if (this.flush()) disposeImport(file);
   }
 
   @Builder
@@ -714,7 +846,15 @@ export struct Editor {
       Row({ space: 10 }) {
         LoadingProgress().width(18).height(18).color($r('app.color.accent'))
         Text(this.progress).fontSize(13.5).fontColor($r('app.color.ink_secondary')).layoutWeight(1)
-        if (this.recognizing && this.progress === this.recognizeLabel) {
+        if (this.locating) {
+          Button('取消定位', { type: ButtonType.Capsule })
+            .fontSize(12.5)
+            .height(28)
+            .padding({ left: 11, right: 11 })
+            .fontColor($r('app.color.link'))
+            .backgroundColor($r('app.color.panel'))
+            .onClick(() => this.cancelLocation())
+        } else if (this.recognizing && this.progress === this.recognizeLabel) {
           Button('停止等待', { type: ButtonType.Capsule })
             .fontSize(12.5)
             .height(28)
@@ -845,6 +985,46 @@ export struct Editor {
               }.width('100%')
             }
 
+            if (this.location) {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.local'))
+                  .fontSize(16)
+                  .fontColor([$r('app.color.accent')])
+                Column({ space: 2 }) {
+                  Text(formatLocationLabel(this.location))
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.ink'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (formatLocationSubtitle(this.location)) {
+                    Text(formatLocationSubtitle(this.location))
+                      .fontSize(11.5)
+                      .fontColor($r('app.color.muted'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .onClick(() => this.pickOnMap())
+                Button('×', { type: ButtonType.Circle })
+                  .width(28)
+                  .height(28)
+                  .fontSize(16)
+                  .fontColor($r('app.color.muted'))
+                  .backgroundColor(Color.Transparent)
+                  .accessibilityText('清除位置')
+                  .enabled(!this.saving)
+                  .onClick(() => this.clearLocation())
+              }
+              .width('100%')
+              .padding({ left: 10, right: 6, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.tint'))
+              .borderRadius(ARadius.md)
+              .alignItems(VerticalAlign.Center)
+            }
+
             Divider().color($r('app.color.line'))
 
             Scroll() {
@@ -854,6 +1034,7 @@ export struct Editor {
                 this.action($r('sys.symbol.paperclip'), '文件', 'file')
                 this.action($r('sys.symbol.mic'), '录音', 'voice')
                 this.action($r('sys.symbol.character_viewfinder'), '识字', 'ocr')
+                this.action($r('sys.symbol.local'), this.location ? '改位置' : '位置', 'location')
               }.padding({ top: 2, bottom: 2 })
             }
             .scrollable(ScrollDirection.Horizontal)
@@ -878,9 +1059,15 @@ export struct Editor {
             categoryId: $categoryId,
             relations: $relations,
             source: $source,
+            location: $location,
             isPublic: this.memo?.isPublic === true,
             dirty: $dirty,
-            creatingCategory: $creatingCategory
+            creatingCategory: $creatingCategory,
+            locating: this.locating,
+            onLocate: () => this.locateCurrent(),
+            onPickMap: () => this.pickOnMap(),
+            onOverrideLocation: () => this.cancelLocation(),
+            onClearLocation: () => this.clearLocation()
           }).enabled(!this.saving)
         }
         .width('100%')

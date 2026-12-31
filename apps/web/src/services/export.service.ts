@@ -124,6 +124,7 @@ export class ExportService extends Service {
       tags: [], // We don't have tags in the current schema
       snippet: memo.content.substring(0, 100),
       state: 'NORMAL',
+      location: memo.location,
       attachments: exportedAttachments.length > 0 ? exportedAttachments : undefined,
       relations: exportedRelations.length > 0 ? exportedRelations : undefined,
     };

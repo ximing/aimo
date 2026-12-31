@@ -35,10 +35,18 @@ import {
   Link,
   Link2Off,
   AlertTriangle,
+  MapPin,
 } from 'lucide-react';
-import type { MemoListItemDto, MemoWithAttachmentsDto } from '@aimo/dto';
+import type { MemoListItemDto, MemoLocationDto, MemoWithAttachmentsDto } from '@aimo/dto';
 import { CreateCategoryModal } from '../pages/home/components/create-category-modal';
 import { AIToolSelectorModal, TagGeneratorModal } from './ai';
+import { LocationPickerModal } from './location';
+import {
+  formatLocationLabel,
+  formatLocationSubtitle,
+  normalizeWebLocation,
+  sameWebLocation,
+} from '../utils/location';
 
 interface MemoEditorFormProps {
   mode: 'create' | 'edit';
@@ -76,6 +84,10 @@ export const MemoEditorForm = view(
       const [isEditorActive, setIsEditorActive] = useState(false);
       const [isSubmitting, setIsSubmitting] = useState(false); // 标记是否正在提交中，用于防止推荐接口时序问题
       const [isPublic, setIsPublic] = useState<boolean>(initialMemo?.isPublic ?? false);
+      const [selectedLocation, setSelectedLocation] = useState<MemoLocationDto | null>(
+        normalizeWebLocation(initialMemo?.location)
+      );
+      const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
       const [selectedTags, setSelectedTags] = useState<string[]>([]);
       const [isAIDropdownOpen, setIsAIDropdownOpen] = useState(false);
       const [isTagDropdownOpen, setIsTagDropdownOpen] = useState(false);
@@ -169,6 +181,9 @@ export const MemoEditorForm = view(
           if (initialMemo.tags && initialMemo.tags.length > 0) {
             setSelectedTags(initialMemo.tags.map((t) => t.name));
           }
+
+          // 初始化位置
+          setSelectedLocation(normalizeWebLocation(initialMemo.location));
         }
       }, [mode, initialMemo, draftRestored, draftService]);
 
@@ -181,6 +196,7 @@ export const MemoEditorForm = view(
           setSelectedTags(pendingDraft.tags);
           setAttachments(pendingDraft.attachments.filter((item) => !item.attachmentId.startsWith('temp-')));
           setSelectedRelations(pendingDraft.relations);
+          setSelectedLocation(normalizeWebLocation(pendingDraft.location));
           toastService.show('草稿已恢复', { type: 'success' });
         }
         setShowDraftRestoreModal(false);
@@ -256,7 +272,7 @@ export const MemoEditorForm = view(
       // 点击编辑区外部时收起（避免选择类别时失焦）
       useEffect(() => {
         const handleMouseDown = (event: MouseEvent) => {
-          if (isCreateCategoryModalOpen) {
+          if (isCreateCategoryModalOpen || isLocationModalOpen) {
             return;
           }
 
@@ -273,7 +289,7 @@ export const MemoEditorForm = view(
 
         document.addEventListener('mousedown', handleMouseDown);
         return () => document.removeEventListener('mousedown', handleMouseDown);
-      }, [isEditorActive, isCreateCategoryModalOpen]);
+      }, [isEditorActive, isCreateCategoryModalOpen, isLocationModalOpen]);
 
       // 清理防抖计时器
       useEffect(() => {
@@ -307,6 +323,7 @@ export const MemoEditorForm = view(
               tags: selectedTags,
               attachments: uploaded,
               relations: selectedRelations,
+              location: selectedLocation,
               timestamp: Date.now(),
             },
             initialMemo?.memoId
@@ -322,6 +339,7 @@ export const MemoEditorForm = view(
         selectedTags,
         attachments,
         selectedRelations,
+        selectedLocation,
         mode,
         initialMemo?.memoId,
         draftService,
@@ -367,6 +385,7 @@ export const MemoEditorForm = view(
           const relationIds = selectedRelations.map((r) => r.memoId);
 
           let result;
+          const normalizedLoc = normalizeWebLocation(selectedLocation);
           if (mode === 'create') {
             // 创建 memo
             result = await memoService.createMemo(
@@ -376,13 +395,15 @@ export const MemoEditorForm = view(
               attachmentIds.length > 0 ? attachmentIds : undefined,
               relationIds.length > 0 ? relationIds : undefined,
               isPublic,
-              selectedTags.length > 0 ? selectedTags : undefined
+              selectedTags.length > 0 ? selectedTags : undefined,
+              normalizedLoc || undefined
             );
           } else {
             // 更新 memo
             if (!initialMemo?.memoId) {
               throw new Error('编辑模式缺少 memoId');
             }
+            const locationChanged = !sameWebLocation(normalizedLoc, initialMemo.location);
             result = await memoService.updateMemo(
               initialMemo.memoId,
               content,
@@ -391,7 +412,8 @@ export const MemoEditorForm = view(
               attachmentIds,
               relationIds.length > 0 ? relationIds : undefined,
               isPublic,
-              selectedTags.length > 0 ? selectedTags : undefined
+              selectedTags.length > 0 ? selectedTags : undefined,
+              locationChanged ? normalizedLoc : undefined
             );
           }
 
@@ -407,6 +429,7 @@ export const MemoEditorForm = view(
               setAttachments([]);
               setSelectedRelations([]);
               setSelectedTags([]);
+              setSelectedLocation(null);
               // 重置 textarea 高度到最小值
               if (textareaRef.current) {
                 textareaRef.current.style.height = '72px';
@@ -1073,6 +1096,41 @@ export const MemoEditorForm = view(
                 </div>
               )}
 
+              {/* 位置预览条 */}
+              {selectedLocation && formatLocationLabel(selectedLocation) && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-primary-50/60 dark:bg-primary-950/25 border border-primary-200/60 dark:border-primary-900/50">
+                  <button
+                    type="button"
+                    onClick={() => setIsLocationModalOpen(true)}
+                    disabled={loading}
+                    className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                    title="点击修改位置或重新选点"
+                  >
+                    <MapPin className="w-4 h-4 text-primary-600 dark:text-primary-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-gray-800 dark:text-gray-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 truncate">
+                        {formatLocationLabel(selectedLocation)}
+                      </div>
+                      {formatLocationSubtitle(selectedLocation) && (
+                        <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                          {formatLocationSubtitle(selectedLocation)}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLocation(null)}
+                    disabled={loading}
+                    className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                    aria-label="清除位置"
+                    title="清除位置"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* 标签展示区域 */}
               {showCategorySelector && selectedTags.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -1207,6 +1265,32 @@ export const MemoEditorForm = view(
                       </div>
                     )}
                   </div>
+
+                  {/* 位置选择按钮 */}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      if (!isEditorActive) {
+                        setIsEditorActive(true);
+                      }
+                      setIsLocationModalOpen(true);
+                    }}
+                    disabled={loading}
+                    className={`p-2 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                      selectedLocation
+                        ? 'text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20'
+                        : 'text-gray-600 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 hover:bg-gray-100 dark:hover:bg-dark-700'
+                    }`}
+                    aria-label={selectedLocation ? '修改位置' : '添加位置'}
+                    title={
+                      selectedLocation
+                        ? `位置：${formatLocationLabel(selectedLocation)}（点击修改）`
+                        : '添加位置（定位 / 地图选点）'
+                    }
+                  >
+                    <MapPin className="w-5 h-5" />
+                  </button>
 
                   {/* OCR 识别按钮 */}
                   <button
@@ -1429,6 +1513,14 @@ export const MemoEditorForm = view(
             isOpen={isCreateCategoryModalOpen}
             onClose={() => setIsCreateCategoryModalOpen(false)}
             onCategoryCreated={handleCategoryCreated}
+          />
+
+          {/* Location Picker Modal */}
+          <LocationPickerModal
+            isOpen={isLocationModalOpen}
+            initialLocation={selectedLocation}
+            onClose={() => setIsLocationModalOpen(false)}
+            onConfirm={(loc) => setSelectedLocation(loc)}
           />
 
           {/* AI Tool Selector Modal */}

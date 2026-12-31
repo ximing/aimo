@@ -60,6 +60,7 @@ export const memosSchema = new Schema([
   new Field('content', new Utf8(), false), // non-nullable memo content
   new Field('type', new Utf8(), true), // nullable memo type: 'text' | 'audio' | 'video' (defaults to 'text' if not set)
   new Field('source', new Utf8(), true), // nullable source URL (e.g., from Chrome extension)
+  new Field('location', new Utf8(), true), // nullable JSON string for geographic location
   new Field('attachments', new List(new Field('item', new Utf8(), true)), true), // nullable list of attachment IDs (URLs generated at runtime)
   new Field('tagIds', new List(new Field('item', new Utf8(), true)), true), // nullable list of tag IDs (new primary field)
   new Field('isPublic', new Bool(), true), // nullable boolean for public visibility (defaults to false)
@@ -97,6 +98,7 @@ export interface MemoRecord {
   content: string;
   type?: string; // optional memo type: 'text' | 'audio' | 'video' (defaults to 'text' if not set)
   source?: string; // optional source URL (e.g., from Chrome extension)
+  location?: string; // optional JSON string for geographic location
   attachments?: string[]; // attachment IDs array (URLs generated at runtime)
   tags?: string[]; // optional array of tag strings (legacy, for backward compatibility)
   tagIds?: string[]; // optional array of tag IDs (new primary field)

@@ -9,6 +9,7 @@ import { CategoryV1Controller } from './v1/category.controller.js';
 import { DebugBAController } from './v1/debug.ba.controller.js';
 import { ExploreController } from './v1/explore.controller.js';
 import { InsightsController } from './v1/insights.controller.js';
+import { LocationV1Controller } from './v1/location.controller.js';
 import { MemoBAController } from './v1/memo.ba.controller.js';
 import { MemoV1Controller } from './v1/memo.controller.js';
 import { OcrV1Controller } from './v1/ocr.controller.js';
@@ -30,6 +31,7 @@ import { StaticController } from './static.controller.js';
 export const controllers = [
   MemoBAController,
   MemoV1Controller,
+  LocationV1Controller,
   InsightsController,
   AuthV1Controller,
   OidcV1Controller,

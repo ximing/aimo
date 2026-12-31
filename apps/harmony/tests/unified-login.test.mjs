@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { stripTypeScriptTypes } from 'node:module'
 import { activeVerifier, browserCode, callbackPrefix } from '../entry/src/main/ets/core/LoginAttempt.ts'
 
@@ -28,13 +29,63 @@ test('only an unexpired login attempt survives application restart', () => {
   assert.equal(activeVerifier('',start),'')
 })
 
-test('openSignIn wraps crypto initialization failures cleanly', async () => {
+async function loginKit(missing = '') {
   const attemptUrl = new URL('../entry/src/main/ets/core/LoginAttempt.ts', import.meta.url).href
+  const provider = readFileSync(new URL('../entry/src/main/ets/core/LoginCrypto.ts', import.meta.url), 'utf8')
+    .replace(/^import .* from '@kit\..*$/gm, '')
   const src = readFileSync(new URL('../entry/src/main/ets/core/UnifiedLogin.ets', import.meta.url), 'utf8')
     .replace(/^import .* from '@kit\..*$/gm, '')
+    .replace("import { loginCrypto } from './LoginCrypto'", '')
     .replace("'./LoginAttempt'", "'" + attemptUrl + "'")
-  const mod = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(src)).toString('base64'))
-  globalThis.cryptoFramework = { createRandom: () => { throw new Error('boom') } }
-  globalThis.util = { TextEncoder: { create: () => ({ encodeInto: s => new TextEncoder().encode(s) }) } }
-  await assert.rejects(() => mod.openSignIn({ openLink: async () => {} }), /无法初始化安全登录请求/)
+  const fixture = [
+    'const canIUse = name => name !== ' + JSON.stringify(missing),
+    'export const cryptoFramework = {}, asset = {}',
+    'const util = { TextEncoder: { create: () => ({ encodeInto: s => new TextEncoder().encode(s) }) } }',
+    provider, src,
+  ].join('\n')
+  return import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(fixture)).toString('base64'))
+}
+
+test('openSignIn wraps crypto initialization failures cleanly', async () => {
+  const kit = await loginKit('failed-init')
+  kit.cryptoFramework.createRandom = () => { throw new Error('boom') }
+  await assert.rejects(() => kit.openSignIn({ openLink: assert.fail }), /无法初始化安全登录请求/)
+})
+
+test('login requires all crypto capabilities before generating or saving a request or opening the browser', async () => {
+  for (const suffix of ['', '.Rand', '.MessageDigest']) {
+    const kit = await loginKit('SystemCapability.Security.CryptoFramework' + suffix)
+    const calls = []
+    kit.cryptoFramework.createRandom = () => calls.push('random')
+    kit.asset.addSync = () => calls.push('save')
+    await assert.rejects(() => kit.openSignIn({ openLink: () => calls.push('open') }), /当前设备不支持安全登录/)
+    assert.deepEqual(calls, [])
+  }
+})
+
+test('supported devices retain a 32-byte verifier in local assets and send only its SHA256 challenge', async () => {
+  const kit = await loginKit()
+  const bytes = new Uint8Array(32).fill(10)
+  const verifier = Buffer.from(bytes).toString('hex')
+  const expected = createHash('sha256').update(verifier).digest('hex')
+  kit.cryptoFramework.createRandom = () => ({
+    generateRandomSync(length) { assert.equal(length, 32); return { data: bytes } }
+  })
+  kit.cryptoFramework.createMd = name => {
+    assert.equal(name, 'SHA256')
+    const hash = createHash(name)
+    return { updateSync: input => hash.update(input.data), digestSync: () => ({ data: hash.digest() }) }
+  }
+  let saved
+  Object.assign(kit.asset, {
+    Tag: { ALIAS: 1, SECRET: 2, ACCESSIBILITY: 3, SYNC_TYPE: 4, CONFLICT_RESOLUTION: 5 },
+    Accessibility: { DEVICE_UNLOCKED: 10 }, SyncType: { NEVER: 20 }, ConflictResolution: { OVERWRITE: 30 },
+    addSync: map => { saved = map }
+  })
+  let link
+  await kit.openSignIn({ openLink: async url => { link = url } })
+  assert.equal(activeVerifier(new TextDecoder().decode(saved.get(kit.asset.Tag.SECRET)), Date.now()), verifier)
+  assert.equal(saved.get(kit.asset.Tag.ACCESSIBILITY), kit.asset.Accessibility.DEVICE_UNLOCKED)
+  assert.equal(saved.get(kit.asset.Tag.SYNC_TYPE), kit.asset.SyncType.NEVER)
+  assert.equal(link, 'https://aimo.plus/api/v1/auth/oidc/start?client=harmony&challenge=' + expected)
 })

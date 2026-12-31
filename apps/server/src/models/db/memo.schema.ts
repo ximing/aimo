@@ -16,6 +16,7 @@ export interface Memo {
   createdAt: number; // timestamp in milliseconds
   updatedAt: number; // timestamp in milliseconds
   source?: string; // Optional source URL (e.g., from Chrome extension)
+  location?: string; // Optional JSON string for geographic location
 }
 
 export type NewMemo = Omit<Memo, 'createdAt' | 'updatedAt'> & {

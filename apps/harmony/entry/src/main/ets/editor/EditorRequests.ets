@@ -4,6 +4,7 @@ import type { Attachment, Memo } from '../core/Models';
 import { mediaUrl } from '../core/Protocol';
 import { DraftFile, fileRequestId, memoWrite, voiceText } from './EditorData';
 import type { EditorValues, Transcription } from './EditorData';
+import { normalizeLocation } from './LocationData';
 
 interface Upload {
   attachment: Attachment;
@@ -82,6 +83,10 @@ export async function saveDraft(values: EditorValues, original: Memo | undefined
     await api.post<WriteResult>('/memos', body);
   // PUT omits source in the response. POST may omit newly created relations.
   saved.memo.source = values.source.trim();
+  const nextLocation = normalizeLocation(values.location);
+  if (saved.memo.location === undefined && nextLocation) {
+    saved.memo.location = nextLocation;
+  }
   if (!original && values.relations.length > 0 && !saved.memo.relations) {
     saved.memo.relations = values.relations;
   }

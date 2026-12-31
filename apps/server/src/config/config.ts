@@ -88,6 +88,13 @@ export interface MySQLConfig {
   connectionLimit?: number; // Connection pool size
 }
 
+export interface LocationConfig {
+  amapWebKey: string; // 可选：高德 Web 服务 API Key（配置后中国大陆/港澳自动走高德）
+  nominatimBaseUrl: string; // 默认 OpenStreetMap Nominatim 接口地址
+  userAgent: string; // Nominatim 请求规范 User-Agent
+  timeoutMs: number; // 地理编码上游超时（毫秒）
+}
+
 export interface Config {
   port: number;
   cors: {
@@ -165,6 +172,7 @@ export interface Config {
     adminUser?: string;
     adminPassword?: string;
   };
+  location: LocationConfig;
   env: string;
 }
 
@@ -344,6 +352,14 @@ export const config: Config = {
     scopes: emptyToUndefined(process.env.OIDC_SCOPES),
     adminUser: emptyToUndefined(process.env.OIDC_ADMIN_USER),
     adminPassword: emptyToUndefined(process.env.OIDC_ADMIN_PASSWORD),
+  },
+  location: {
+    amapWebKey: (process.env.AMAP_WEB_KEY || '').trim(),
+    nominatimBaseUrl: (process.env.LOCATION_NOMINATIM_URL || 'https://nominatim.openstreetmap.org')
+      .trim()
+      .replace(/\/$/, ''),
+    userAgent: (process.env.LOCATION_USER_AGENT || 'AimoNotes/1.0 (+https://aimo.plus)').trim(),
+    timeoutMs: positiveInt(process.env.LOCATION_TIMEOUT_MS) || 6000,
   },
   env: process.env.NODE_ENV || 'development',
 };

@@ -1,5 +1,5 @@
 import type { AttachmentItem } from '../components/attachment-uploader';
-import type { MemoListItemDto } from '@aimo/dto';
+import type { MemoListItemDto, MemoLocationDto } from '@aimo/dto';
 
 /**
  * 草稿数据结构
@@ -11,6 +11,7 @@ export interface DraftData {
   tags: string[];
   attachments: AttachmentItem[];
   relations: MemoListItemDto[];
+  location?: MemoLocationDto | null;
   timestamp: number; // 保存时间戳
 }
 

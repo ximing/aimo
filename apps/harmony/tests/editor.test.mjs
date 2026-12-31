@@ -13,13 +13,16 @@ function moduleUrl(text) {
 }
 
 const protocol = moduleUrl(source('../core/Protocol'))
+const locationData = moduleUrl(source('LocationData'))
 const model = moduleUrl(source('EditorData')
-  .replace("'../core/Protocol'", "'" + protocol + "'"))
+  .replace("'../core/Protocol'", "'" + protocol + "'")
+  .replace("'./LocationData'", "'" + locationData + "'"))
 const { DraftFile, appendRecognized, flashTags, checkDraft, fileFromPicker, fileRequestId, memoWrite } = await import(model)
 const { api, saveDraft, recognizeImage, transcribe } = await import(moduleUrl(source('EditorRequests')
   .replace("import { offline } from '../core/Offline';", 'const offline = {};')
   .replace("import { api } from '../core/Api';", 'export const api = {};')
   .replace("'../core/Protocol'", "'" + protocol + "'")
+  .replace("'./LocationData'", "'" + locationData + "'")
   .replaceAll("from './EditorData'", "from '" + model + "'")))
 
 const active = () => true

@@ -141,6 +141,13 @@
       "when": 1796002000000,
       "tag": "0019_users_email_active_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "5",
+      "when": 1798358400000,
+      "tag": "0020_add_memo_location",
+      "breakpoints": true
     }
   ]
 }

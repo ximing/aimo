@@ -4,7 +4,7 @@
  */
 
 import { Service } from '@rabjs/react';
-import type { CreateMemoDto } from '@aimo/dto';
+import type { CreateMemoDto, MemoLocationDto } from '@aimo/dto';
 import { attachmentApi } from '../api/attachment';
 import * as memoApi from '../api/memo';
 
@@ -48,6 +48,7 @@ export interface ExportedMemo {
   tags: string[];
   snippet: string;
   state: string;
+  location?: MemoLocationDto;
   attachments?: ExportedAttachment[];
   relations?: ExportedMemoRelation[];
 }
@@ -292,6 +293,7 @@ export class ImportService extends Service {
           createdAt: createdAtMs,
           updatedAt: updatedAtMs,
           isPublic,
+          ...(exportedMemo.location ? { location: exportedMemo.location } : {}),
         };
 
         const response = await memoApi.createMemo(createData);

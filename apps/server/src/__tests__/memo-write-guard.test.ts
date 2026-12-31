@@ -186,13 +186,14 @@ describe('memo write concurrency', () => {
     expect(f.cards.createCardIfEligible).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves source, optional import time, attachment order, tag names and relations on replay', async () => {
+  it('preserves source, optional import time, location, attachment order, tag names and relations on replay', async () => {
     const f = fixture();
     const requested = {
       content: memo.content,
       source: 'https://example.invalid/a',
       clientRequestId: key,
       createdAt: date.getTime(),
+      location: { name: 'office' },
       attachments: ['attachment-2', 'attachment-1'],
       relationIds: ['other2', 'other1', 'other1'],
       tags: ['Work'],
@@ -200,6 +201,7 @@ describe('memo write concurrency', () => {
     const actual = {
       ...memo,
       source: requested.source,
+      location: requested.location,
       attachments: requested.attachments,
       tagIds: ['tag'],
     };
@@ -308,7 +310,7 @@ describe('memo write concurrency', () => {
     expect(f.cards.reevaluateCard).not.toHaveBeenCalled();
   });
 
-  it('advances same-ms writes and commits tags and relations with the edit', async () => {
+  it('advances same-ms writes and commits tags, location and relations with the edit', async () => {
     const f = fixture();
     f.select.mockResolvedValue([memo]);
     const clock = jest.spyOn(Date, 'now').mockReturnValue(date.getTime());
@@ -320,6 +322,7 @@ describe('memo write concurrency', () => {
           expectedUpdatedAt: date.getTime(),
           tags: ['tag'],
           relationIds: ['target'],
+          location: { name: 'here' },
         },
         user,
         f.res
@@ -328,6 +331,7 @@ describe('memo write concurrency', () => {
       expect(f.set).toHaveBeenCalledWith(
         expect.objectContaining({
           tagIds: ['tag'],
+          locationName: 'here',
           updatedAt: new Date(date.getTime() + 1),
         })
       );
@@ -365,6 +369,7 @@ describe('memo write concurrency', () => {
             ...memo,
             categoryId: null,
             source: null,
+            location: null,
             attachments: null,
             tagIds: null,
             deletedAt: 0n,

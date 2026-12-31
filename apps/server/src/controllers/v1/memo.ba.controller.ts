@@ -7,6 +7,7 @@ import { CategoryService } from '../../services/category.service.js';
 import { MemoService } from '../../services/memo.service.js';
 import { UserService } from '../../services/user.service.js';
 import { logger } from '../../utils/logger.js';
+import { normalizeMemoLocation } from '../../utils/location.js';
 import { MemoInputError } from '../../utils/memo-input.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 
@@ -85,6 +86,18 @@ export class MemoBAController {
           }
         }
       }
+      let location: ReturnType<typeof normalizeMemoLocation> = null;
+      if (memoData.location !== undefined) {
+        try {
+          location = normalizeMemoLocation(memoData.location);
+        } catch (validationError) {
+          return ResponseUtility.error(
+            ErrorCode.PARAMS_ERROR,
+            validationError instanceof Error ? validationError.message : 'Invalid location'
+          );
+        }
+      }
+
       logger.info('ba create memo', memoData);
       const memo = await this.memoService.createMemo(
         uid,
@@ -98,7 +111,8 @@ export class MemoBAController {
         memoData.updatedAt,
         memoData.tags,
         memoData.tagIds,
-        memoData.source
+        memoData.source,
+        location ?? undefined
       );
       return ResponseUtility.success({
         message: 'Memo created successfully via BA authentication',

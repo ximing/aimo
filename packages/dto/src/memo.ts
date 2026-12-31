@@ -5,6 +5,33 @@
 import type { AttachmentDto } from './attachment.js';
 import type { TagDto } from './tag.js';
 
+export type MemoLocationCoordinateType = 'WGS84' | 'GCJ02';
+
+export type MemoLocationSource = 'gps' | 'map' | 'manual' | 'search';
+
+export interface MemoLocationDto {
+  /** Display name / POI name (e.g., "西湖风景名胜区") */
+  name?: string;
+  /** Formatted street address */
+  address?: string;
+  /** Country / region name (e.g., "中国") */
+  country?: string;
+  /** Province / state / municipality (e.g., "浙江省", "北京市") */
+  province?: string;
+  /** City name (e.g., "杭州市", "北京市") */
+  city?: string;
+  /** District / county name (e.g., "西湖区", "朝阳区") */
+  district?: string;
+  /** Latitude in degrees [-90, 90] (stored canonically in WGS84) */
+  latitude?: number;
+  /** Longitude in degrees [-180, 180] (stored canonically in WGS84) */
+  longitude?: number;
+  /** Coordinate system of latitude/longitude (inputs accept WGS84/GCJ02; server normalizes to WGS84) */
+  coordinateType?: MemoLocationCoordinateType;
+  /** How the location was captured */
+  source?: MemoLocationSource;
+}
+
 export interface CreateMemoDto {
   /** Per-account idempotency key. Reuse only for retries of this exact creation. */
   clientRequestId?: string;
@@ -30,6 +57,8 @@ export interface CreateMemoDto {
   updatedAt?: number;
   /** Source URL (e.g., from Chrome extension) */
   source?: string;
+  /** Optional geographic location */
+  location?: MemoLocationDto;
 }
 
 export interface UpdateMemoDto {
@@ -53,6 +82,8 @@ export interface UpdateMemoDto {
   isPublic?: boolean;
   /** Source URL (e.g., from Chrome extension) */
   source?: string;
+  /** Optional geographic location (null = clear location) */
+  location?: MemoLocationDto | null;
 }
 
 export interface MemoDto {
@@ -82,6 +113,8 @@ export interface MemoDto {
   updatedAt: number;
   /** Source URL (e.g., from Chrome extension) */
   source?: string;
+  /** Optional geographic location */
+  location?: MemoLocationDto;
 }
 
 /**
@@ -114,6 +147,8 @@ export interface MemoWithAttachmentsDto {
   updatedAt: number;
   /** Source URL (e.g., from Chrome extension) */
   source?: string;
+  /** Optional geographic location */
+  location?: MemoLocationDto;
 }
 
 /**
@@ -148,6 +183,8 @@ export interface MemoListItemDto {
   deletedAt?: number;
   /** Source URL (e.g., from Chrome extension) */
   source?: string;
+  /** Optional geographic location */
+  location?: MemoLocationDto;
 }
 
 export interface MemoSearchOptionsDto {
@@ -173,6 +210,10 @@ export interface MemoSearchOptionsDto {
   startDate?: Date;
   /** End date for date range filter */
   endDate?: Date;
+  /** Only return memos that have a location */
+  hasLocation?: boolean;
+  /** Filter by location keyword (name, city, or address) */
+  location?: string;
 }
 
 export interface MemoVectorSearchDto {

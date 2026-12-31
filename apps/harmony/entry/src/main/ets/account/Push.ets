@@ -1,4 +1,5 @@
 import { common, UIAbility, Want } from '@kit.AbilityKit'
+import { BusinessError } from '@kit.BasicServicesKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { pushService } from '@kit.PushKit'
 import { api } from '../core/Api'
@@ -90,8 +91,10 @@ async function register(uid: string, version: number, newToken: string): Promise
   if (!token) {
     try {
       token = await pushService.getToken()
-    } catch {
-      throw new Error('无法获取推送凭据，请确认应用签名、推送服务及网络连接')
+    } catch (error) {
+      const code = (error as BusinessError).code
+      const detail = typeof code === 'number' ? `（${code}）` : ''
+      throw new Error('无法获取推送凭据' + detail + '，请确认应用签名、推送服务及网络连接')
     }
   }
   if (version !== generation || uid !== sessionUid) return

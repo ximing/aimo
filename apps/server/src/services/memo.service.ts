@@ -7,6 +7,13 @@ import { memos, memoRelations } from '../db/schema/index.js';
 import { withTransaction } from '../db/transaction.js';
 import { generateTypeId } from '../utils/id.js';
 import { lanceStringLiteral } from '../utils/lance-string.js';
+import {
+  buildLocationSearchText,
+  extractLocationColumns,
+  normalizeMemoLocation,
+  parseStoredMemoLocation,
+  serializeMemoLocation,
+} from '../utils/location.js';
 import { logger } from '../utils/logger.js';
 import { MemoInputError } from '../utils/memo-input.js';
 import { toStringList } from '../utils/arrow.js';
@@ -34,6 +41,7 @@ import type {
   PaginatedMemoListWithScoreDto,
   AttachmentDto,
   TagDto,
+  MemoLocationDto,
   MemoActivityStatsDto,
   MemoActivityStatsItemDto,
   OnThisDayMemoDto,
@@ -57,6 +65,8 @@ export interface MemoSearchOptions {
   tags?: string[]; // Filter by multiple tag names (AND logic)
   startDate?: Date;
   endDate?: Date;
+  hasLocation?: boolean;
+  location?: string;
 }
 
 /**
@@ -70,6 +80,8 @@ export interface MemoVectorSearchOptions {
   categoryId?: string;
   startDate?: Date;
   endDate?: Date;
+  hasLocation?: boolean;
+  location?: string;
 }
 
 @Service()
@@ -163,9 +175,9 @@ export class MemoService {
   }
 
   // File names are search metadata. Never write generated text into the user's note.
-  private embeddingText(content: string, files: AttachmentDto[]): string {
+  private embeddingText(content: string, files: AttachmentDto[], location: string): string {
     const text = content || files.map((file) => file.filename || file.type || '附件').join(' ').slice(0, 1024);
-    return text;
+    return location ? `${text}\n[位置: ${location}]` : text;
   }
 
   async createMemo(
@@ -181,12 +193,14 @@ export class MemoService {
     tags?: string[],
     tagIds?: string[],
     source?: string,
+    location?: MemoLocationDto | null,
     clientRequestId?: string
   ): Promise<MemoWithAttachmentsDto> {
     try {
       if (typeof content !== 'string') throw new MemoInputError('无效的笔记内容');
       if (!content.trim()) content = '';
 
+      const normalizedLocation = location === undefined ? null : normalizeMemoLocation(location);
       const db = getDatabase();
       const memoId = clientRequestId
         ? requestResourceId('m', uid, clientRequestId)
@@ -208,6 +222,7 @@ export class MemoService {
             tags,
             tagIds,
             source,
+            location: normalizedLocation ?? undefined,
           })
         ) {
           throw new WriteConflictError();
@@ -226,9 +241,10 @@ export class MemoService {
           return replay();
         }
       }
+      const locationCols = extractLocationColumns(normalizedLocation);
       const attachmentDtos = await this.memoFiles(uid, content, attachments);
       const embedding = await this.embeddingService.generateEmbedding(
-        this.embeddingText(content, attachmentDtos)
+        this.embeddingText(content, attachmentDtos, buildLocationSearchText(normalizedLocation))
       );
 
       // Resolve tag names to tag IDs if tagIds not provided
@@ -251,6 +267,11 @@ export class MemoService {
             content,
             type,
             source: source || null,
+            location: normalizedLocation,
+            locationName: locationCols.locationName,
+            locationCity: locationCols.locationCity,
+            locationLat: locationCols.locationLat,
+            locationLng: locationCols.locationLng,
             attachments: attachments && attachments.length > 0 ? attachments : null,
             tagIds: resolvedTagIds.length > 0 ? resolvedTagIds : null,
             isPublic: isPublic || false,
@@ -280,6 +301,7 @@ export class MemoService {
           content,
           type: type || 'text',
           source: source || null,
+          location: serializeMemoLocation(normalizedLocation),
           attachments: attachments || null,
           tagIds: resolvedTagIds.length > 0 ? resolvedTagIds : null,
           isPublic: isPublic || false,
@@ -327,6 +349,7 @@ export class MemoService {
         type: (record.type as 'text' | 'audio' | 'video') || 'text',
         categoryId: record.categoryId || undefined,
         source: record.source || undefined,
+        location: parseStoredMemoLocation(record.location),
         attachments: attachmentDtos,
         tags: tagDtos,
         isPublic: record.isPublic,
@@ -355,6 +378,8 @@ export class MemoService {
         tags,
         startDate,
         endDate,
+        hasLocation,
+        location: locationFilter,
       } = options;
 
       const db = getDatabase();
@@ -378,9 +403,34 @@ export class MemoService {
         conditions.push(sql`${memos.categoryId} IS NULL`);
       }
 
-      // Add search filter
+      // Add search filter (matches memo content as well as location name/city/address)
       if (search && search.trim().length > 0) {
-        conditions.push(sql`${memos.content} LIKE ${`%${search}%`}`);
+        const pattern = `%${search.trim()}%`;
+        conditions.push(
+          or(
+            sql`${memos.content} LIKE ${pattern}`,
+            sql`${memos.locationName} LIKE ${pattern}`,
+            sql`${memos.locationCity} LIKE ${pattern}`,
+            sql`JSON_UNQUOTE(JSON_EXTRACT(${memos.location}, '$.address')) LIKE ${pattern}`
+          )
+        );
+      }
+
+      // Filter by location presence
+      if (hasLocation === true) {
+        conditions.push(sql`${memos.location} IS NOT NULL`);
+      }
+
+      // Filter by location keyword
+      if (locationFilter && locationFilter.trim().length > 0) {
+        const locPattern = `%${locationFilter.trim()}%`;
+        conditions.push(
+          or(
+            sql`${memos.locationName} LIKE ${locPattern}`,
+            sql`${memos.locationCity} LIKE ${locPattern}`,
+            sql`JSON_UNQUOTE(JSON_EXTRACT(${memos.location}, '$.address')) LIKE ${locPattern}`
+          )
+        );
       }
 
       // Add date range filters
@@ -445,6 +495,7 @@ export class MemoService {
           createdAt: memo.createdAt.getTime(),
           updatedAt: memo.updatedAt.getTime(),
           source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
         });
       }
 
@@ -564,6 +615,7 @@ export class MemoService {
           updatedAt: memo.updatedAt.getTime(),
           deletedAt: Number(memo.deletedAt),
           source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
         });
       }
 
@@ -783,6 +835,7 @@ export class MemoService {
           createdAt: memo.createdAt.getTime(),
           updatedAt: memo.updatedAt.getTime(),
           source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
         });
       }
 
@@ -836,6 +889,7 @@ export class MemoService {
         createdAt: memo.createdAt.getTime(),
         updatedAt: memo.updatedAt.getTime(),
         source: memo.source || undefined,
+        location: parseStoredMemoLocation(memo.location),
       };
 
       // Enrich with tags
@@ -868,6 +922,7 @@ export class MemoService {
     tags?: string[],
     tagIds?: string[],
     source?: string,
+    location?: MemoLocationDto | null,
     expectedUpdatedAt?: number
   ): Promise<MemoWithAttachmentsDto | null> {
     try {
@@ -892,11 +947,17 @@ export class MemoService {
       }
       if (!existingMemo) return null;
 
+      const normalizedLocation =
+        location === undefined ? undefined : normalizeMemoLocation(location);
+      const effectiveLocation =
+        normalizedLocation === undefined
+          ? parseStoredMemoLocation(existingMemo.location)
+          : normalizedLocation;
       const finalAttachmentDtos = await this.memoFiles(
         uid, content, attachments === undefined ? existingMemo.attachments ?? [] : attachments
       );
       const embedding = await this.embeddingService.generateEmbedding(
-        this.embeddingText(content, finalAttachmentDtos)
+        this.embeddingText(content, finalAttachmentDtos, buildLocationSearchText(effectiveLocation))
       );
 
       // Two writes in the same millisecond must still produce distinct versions.
@@ -926,6 +987,15 @@ export class MemoService {
 
       if (source !== undefined) {
         updateValues.source = source;
+      }
+
+      if (normalizedLocation !== undefined) {
+        const locationCols = extractLocationColumns(normalizedLocation);
+        updateValues.location = normalizedLocation;
+        updateValues.locationName = locationCols.locationName;
+        updateValues.locationCity = locationCols.locationCity;
+        updateValues.locationLat = locationCols.locationLat;
+        updateValues.locationLng = locationCols.locationLng;
       }
 
       const tagsChanged = tags !== undefined || tagIds !== undefined;
@@ -1000,6 +1070,9 @@ export class MemoService {
         ...(full || source !== undefined
           ? { source: source === undefined ? (existingMemo.source ?? null) : source }
           : {}),
+        ...(full || normalizedLocation !== undefined
+          ? { location: serializeMemoLocation(effectiveLocation) }
+          : {}),
         ...(full || tagsChanged ? { tagIds: finalTagIds.length ? finalTagIds : null } : {}),
       };
 
@@ -1038,6 +1111,11 @@ export class MemoService {
         attachments: finalAttachmentDtos,
         tagIds: finalTagIds,
         isPublic: isPublic === undefined ? existingMemo.isPublic : isPublic,
+        source: source === undefined ? existingMemo.source || undefined : source || undefined,
+        location:
+          normalizedLocation === undefined
+            ? parseStoredMemoLocation(existingMemo.location)
+            : (normalizedLocation ?? undefined),
         createdAt: existingMemo.createdAt.getTime(),
         updatedAt: now,
       };
@@ -1199,6 +1277,8 @@ export class MemoService {
         attachments: attachmentDtos,
         tagIds: resolvedTagIds,
         isPublic: existingMemo.isPublic,
+        source: existingMemo.source || undefined,
+        location: parseStoredMemoLocation(existingMemo.location),
         createdAt: existingMemo.createdAt.getTime(),
         updatedAt: now,
       };
@@ -1312,6 +1392,7 @@ export class MemoService {
               ? memo.updatedAt
               : new Date(memo.updatedAt).getTime(),
           source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
           relevanceScore: Math.max(0, Math.min(1, 1 - (memo._distance || 0) / 2)),
         });
       }
@@ -1494,6 +1575,8 @@ export class MemoService {
           categoryId: memo.categoryId || undefined,
           attachments: attachmentDtos,
           tagIds: memo.tagIds || [],
+          source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
           createdAt: memo.createdAt.getTime(),
           updatedAt: memo.updatedAt.getTime(),
           relevanceScore: Math.max(0, Math.min(1, 1 - (vectorInfo?.distance || 0) / 2)),
@@ -1554,6 +1637,7 @@ export class MemoService {
           createdAt: memo.createdAt.getTime(),
           updatedAt: memo.updatedAt.getTime(),
           source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
         });
       }
 
@@ -1799,6 +1883,8 @@ export class MemoService {
           attachments: attachmentDtos,
           tagIds: memo.tagIds || [],
           isPublic: memo.isPublic,
+          source: memo.source || undefined,
+          location: parseStoredMemoLocation(memo.location),
           createdAt: memo.createdAt.getTime(),
           updatedAt: memo.updatedAt.getTime(),
         });
@@ -1862,6 +1948,8 @@ export class MemoService {
         attachments: attachmentDtos,
         tagIds: memo.tagIds || [],
         isPublic: memo.isPublic,
+        source: memo.source || undefined,
+        location: parseStoredMemoLocation(memo.location),
         createdAt: memo.createdAt.getTime(),
         updatedAt: memo.updatedAt.getTime(),
       };
@@ -1912,6 +2000,7 @@ export class MemoService {
         createdAt: memo.createdAt.getTime(),
         updatedAt: memo.updatedAt.getTime(),
         source: memo.source || undefined,
+        location: parseStoredMemoLocation(memo.location),
       };
 
       // Enrich with tags

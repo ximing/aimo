@@ -124,8 +124,10 @@ test('background revokes pending playback in both the timeline and recording vie
   assert.deepEqual(ops, ['prepare','play','pause','release'])
 })
 
+const locationData = moduleUrl(code('editor/LocationData'))
 const data = moduleUrl(code('editor/EditorData')
-  .replace("'../core/Protocol'", "'" + protocol + "'"))
+  .replace("'../core/Protocol'", "'" + protocol + "'")
+  .replace("'./LocationData'", "'" + locationData + "'"))
 const kitBindings = 'const canIUse = name => globalThis.canIUse?.(name) ?? true;\n' +
   'export const abilityAccessCtrl = {}, media = {}, fileIo = {}, picker = {}, fileUri = {}, camera = {}, cameraPicker = {}, photoAccessHelper = {};\n'
 const { VoiceCapture, discardRecording, pickFiles, abilityAccessCtrl, media, fileIo, picker, fileUri } = await import(moduleUrl(

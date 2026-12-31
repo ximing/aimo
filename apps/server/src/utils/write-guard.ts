@@ -29,8 +29,8 @@ export function duplicateEntry(error: unknown): boolean {
   return [err, err?.cause].some((row) => row?.code === 'ER_DUP_ENTRY' || row?.errno === 1062);
 }
 
-// Compare the persisted resource before acknowledging a replay.
-// The service resolves tag names case-insensitively.
+// Compare the persisted resource before acknowledging a replay. The caller normalizes
+// geographic coordinates, and the service resolves tag names case-insensitively.
 export function sameMemoCreate(memo: MemoWithAttachmentsDto, input: CreateMemoDto): boolean {
   const names = (values: string[]) => values.map((s) => s.trim().toLowerCase()).filter(Boolean);
   const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
@@ -42,6 +42,7 @@ export function sameMemoCreate(memo: MemoWithAttachmentsDto, input: CreateMemoDt
     !!memo.isPublic === !!input.isPublic &&
     (!input.createdAt || memo.createdAt === input.createdAt) &&
     (!input.updatedAt || memo.updatedAt === input.updatedAt) &&
+    JSON.stringify(memo.location) === JSON.stringify(input.location) &&
     same(
       (memo.attachments ?? []).map((file) => file.attachmentId),
       input.attachments ?? []

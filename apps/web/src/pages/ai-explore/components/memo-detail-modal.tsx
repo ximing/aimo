@@ -5,6 +5,7 @@ import type { MemoWithAttachmentsDto, AttachmentDto } from '@aimo/dto';
 import { X, Calendar, Paperclip, ZoomIn } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { getMemo } from '../../../api/memo';
+import { LocationBadge } from '../../../components/location';
 
 interface MemoDetailModalProps {
   memoId: string | null;
@@ -187,6 +188,9 @@ export const MemoDetailModal = ({ memoId, isOpen, onClose }: MemoDetailModalProp
                             </div>
                           </div>
                         )}
+
+                        {/* Location */}
+                        {memo.location && <LocationBadge location={memo.location} variant="card" />}
 
                         {/* Metadata */}
                         <div className="pt-4 border-t border-gray-200 dark:border-dark-700 flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">

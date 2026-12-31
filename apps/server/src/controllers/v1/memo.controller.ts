@@ -18,6 +18,7 @@ import { MemoRelationService } from '../../services/memo-relation.service.js';
 import { MemoService } from '../../services/memo.service.js';
 import { UserService } from '../../services/user.service.js';
 import { logger } from '../../utils/logger.js';
+import { normalizeMemoLocation } from '../../utils/location.js';
 import { MemoInputError } from '../../utils/memo-input.js';
 import { ResponseUtil as ResponseUtility } from '../../utils/response.js';
 import { validClientRequestId, WriteConflictError } from '../../utils/write-guard.js';
@@ -52,7 +53,9 @@ export class MemoV1Controller {
     @QueryParam('categoryId') categoryId?: string,
     @QueryParam('tags') tags?: string[],
     @QueryParam('startDate') startDate?: string,
-    @QueryParam('endDate') endDate?: string
+    @QueryParam('endDate') endDate?: string,
+    @QueryParam('hasLocation') hasLocation?: string,
+    @QueryParam('location') location?: string
   ) {
     try {
       if (!user?.uid) {
@@ -89,6 +92,8 @@ export class MemoV1Controller {
         tags,
         startDate: startDateObject,
         endDate: endDateObject,
+        hasLocation: hasLocation === 'true' || hasLocation === '1',
+        location,
       });
 
       return ResponseUtility.success(result);
@@ -207,6 +212,18 @@ export class MemoV1Controller {
         return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Invalid clientRequestId');
       }
 
+      let location: ReturnType<typeof normalizeMemoLocation> = null;
+      if (memoData.location !== undefined) {
+        try {
+          location = normalizeMemoLocation(memoData.location);
+        } catch (validationError) {
+          return ResponseUtility.error(
+            ErrorCode.PARAMS_ERROR,
+            validationError instanceof Error ? validationError.message : 'Invalid location'
+          );
+        }
+      }
+
       const memo = await this.memoService.createMemo(
         user.uid,
         memoData.content,
@@ -220,6 +237,7 @@ export class MemoV1Controller {
         memoData.tags,
         memoData.tagIds,
         memoData.source,
+        location ?? undefined,
         memoData.clientRequestId
       );
       return ResponseUtility.success({
@@ -280,6 +298,18 @@ export class MemoV1Controller {
         return ResponseUtility.error(ErrorCode.PARAMS_ERROR, 'Invalid expectedUpdatedAt');
       }
 
+      let location: ReturnType<typeof normalizeMemoLocation> | undefined = undefined;
+      if (memoData.location !== undefined) {
+        try {
+          location = normalizeMemoLocation(memoData.location);
+        } catch (validationError) {
+          return ResponseUtility.error(
+            ErrorCode.PARAMS_ERROR,
+            validationError instanceof Error ? validationError.message : 'Invalid location'
+          );
+        }
+      }
+
       const memo = await this.memoService.updateMemo(
         memoId,
         user.uid,
@@ -292,6 +322,7 @@ export class MemoV1Controller {
         memoData.tags,
         memoData.tagIds,
         memoData.source,
+        location,
         memoData.expectedUpdatedAt
       );
       if (!memo) {

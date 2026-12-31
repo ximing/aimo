@@ -42,15 +42,20 @@
 | --- | --- |
 | ![每日回顾小卡片](docs/widget-small.jpg) | ![深色横向卡片](docs/widget-wide.jpg) |
 
-卡片图片是 DevEco Previewer 使用示例计数渲染的界面。将 Aimo「每日回顾」添加到桌面，点「写笔记」快速记录，点标题打开回顾，点计数打开对应的首条笔记。仅展示日期和条数，退出时清空计数和跳转目标。添加后打开 Aimo 或手动刷新列表获取当天计数，跨日过期时不显示旧数据。
+上图为早期计数版预览。当前「每日回顾」卡片会在桌面展示笔记摘要。点摘要打开笔记，有到期卡片时标题显示待复习数量，点标题打开复习，否则打开回顾，点「写笔记」快速记录。离线时可保留同一账号最近一次的摘要及实际日期。账号无法确认时显示占位，退出时清空摘要和跳转目标。
+
+主应用和卡片扩展使用独立命名的 GSKV 首选项共享缓存，按登录代次核验归属，用文件锁串行发布。设备不支持 GSKV 时停用扩展缓存，主应用仍可直接刷新。系统定点为 00:05、08:00、12:00、18:00，另有断网至少 10 分钟后重新联网触发的卡片刷新。
 
 - **可见范围**由 Web 端管理。鸿蒙端新建笔记一律私密，不提供公开、切换可见范围或向外分享正文的入口。编辑已有公开笔记时显示提示，保存不改变原可见范围。旧草稿和离线重试也遵守此规则。
 - **接收系统分享**支持文字、链接、图片、音视频和文件。通过系统分享面板选 Aimo，登录后在编辑器中检查内容。正在编辑时可以加入当前笔记或忽略。已有新建草稿时会询问是否合并。接收分享本身不会上传附件。
 - **文件拖放**支持从文件管理器拖到编辑区域，一次最多 9 个文件，可以分次添加。应用只读取授权的文件并保存副本，放弃时不删除原件。配套服务端允许只保存附件。删除最后一个附件时需保留正文。
 - **外接键盘**可用 Ctrl+N 新建、Ctrl+F 聚焦搜索、Ctrl+S 保存。编辑时阻止新建和搜索打断当前输入。
-- **草稿**在持续输入时约每 240 毫秒写入一次，切到后台也会保存。返回时可以保留草稿或放弃。重启后从列表顶部继续最近一份，编辑同一条笔记也会恢复对应草稿。原笔记无法读取时可以选择恢复成一条私密新笔记。
+- **草稿**在停输 500 毫秒后提交保存。持续输入时每 2 秒触发一次，实际写完时间取决于存储速度。切到后台也会保存。返回时可以保留草稿或放弃。重启后从列表顶部继续最近一份，编辑同一条笔记也会恢复对应草稿。原笔记无法读取时可以选择恢复成一条私密新笔记。
 - **离线使用**需要此前在线登录过。缓存最近读取的最多 100 条笔记，序列化总量约 150 万字符。未下载的云端附件、语义搜索、云端识字及转写仍需联网。在列表点「待同步」可查看离线新建或修改的内容。队列最多 50 条，待上传附件合计最多 256 MiB，容量不足时保留编辑内容并提示。
-- **恢复连接**后点「重新连接」或刷新列表，同步等待中的记录。重新提交修改前会检查云端版本。如果原笔记已变化或删除，需确认另存为私密笔记。若写请求发出后未收到明确结果，先核对云端再决定是否重试。当前服务端不提供原子版本比较，检查与写入之间的并发修改仍可能发生覆盖。
+- **保存与同步**先把笔记和待上传附件存入本机队列，成功后即可离开编辑器。首次进入工作区、保存和回到前台会尝试同步。也可以点「重新连接」或下拉刷新。写入结果不明时，先核对云端再手动确认，客户端不会自动重发。云端版本已变化或原笔记已删除时可确认另存为私密笔记。
+- **兼容性**配套服务端对创建笔记和上传附件支持按账号处理 `clientRequestId`，更新笔记时可用 `expectedUpdatedAt` 在数据库写入时校验版本，冲突返回 HTTP 409 和业务码 409。今日复习评分使用 expectedNextReviewAt 避免多端重复推进。旧服务端不提供这些保证，也可能拒绝纯附件笔记。幂等依赖已有主键，永久删除后没有独立重放记录。
+- **位置与录音**定位过程中可取消、手填或清除位置。实时定位失败时仅采用 120 秒内、精度在 200 米内的有效历史坐标。录音播放准备期间退到后台会撤销播放，返回后需要手动播放。
+- **本地诊断**通过 HiAppEvent 订阅崩溃、冻屏、主线程超时、滑动丢帧与启动事件。使用 HiLog 的 `AimoHealth` 标签查看事件数量和耗时，缺少指标时记为 -1。事件可能延迟送达或重复送达，不直接等同于事故率。此功能不会上传日志、打印原始事件载荷或未处理异常正文。
 
 ## 窗口与折叠
 
@@ -63,11 +68,17 @@
 正式工程的开发态版本、最低和目标 SDK 均设为 `26.0.0`，设备类型仅声明 `phone`。参照[华为版本配套关系](https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/deveco-studio-new-features-2600/)和[应用升级兼容说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/app-compatibility-upgrade/)。无第三方运行时依赖。
 
 1. 用配套的 DevEco Studio 打开此目录，配置 HarmonyOS 7 手机或模拟器。需要真机安装时，在 **File → Project Structure → Signing Configs** 生成或选用与包名和设备匹配的调试签名，绑定 default 产品，再运行 entry。
-2. 签名文件和密码只在本机保留。DevEco 可能改写受版本控制的 `build-profile.json5`，提交前检查文件差异。应用只声明联网和使用期间的麦克风权限，照片、文件和拍摄使用系统选择器。
+2. 签名文件和密码只在本机保留。DevEco 可能改写受版本控制的 `build-profile.json5`，提交前检查文件差异。应用声明联网、麦克风和位置权限，照片、文件和拍摄使用系统选择器。
 3. 在 macOS 上也可从本目录构建。默认读取 `/Applications/DevEco-Studio.app/Contents`，可用 `DEVECO_HOME` 指定其他安装路径。未配置签名时只生成未签名 HAP。正常产物位于 `entry/build/default/outputs/default/`。
 
 ```sh
 bash scripts/build.sh
+```
+
+使用 macOS Command Line Tools 26 单独签名时，将 `DEVECO_CLI_CLT_PATH` 指向 `command-line-tools` 目录，在本目录运行以下命令。Hvigor 编译并执行 `PackageHap`、`PackingCheck`。将输出的 `entry-default-unsigned.hap` 交给独立签名工具，签名并验签后才能安装。调试构建将 `release` 改为 `debug`。已配置 IDE 自动签名时沿用上面的默认命令。
+
+```sh
+bash scripts/build.sh --unsigned release
 ```
 
 配套工具链尚未安装、只有 DevEco Studio 6.0.2 时，使用以下独立的编译自检。脚本在临时目录构建 API 22 副本，排除签名设置，退出时清理临时工程。验证产物在 `build/check-sdk22/entry-default-unsigned.hap`，不可用于正式发版或直接装机。
@@ -77,6 +88,10 @@ bash scripts/build.sh --check-sdk22
 ```
 
 ## 验证记录
+
+2026-12-29，API 26 Release 和独立调试包 1.0.0（10018）分别执行编译、打包与校验，均为零警告。195 项本地测试通过。Mate 80 Pro Max 用同一调试 Profile 从 10017 保留数据升级，已进入前台，未检出对应崩溃日志。配套服务端从线上版本单独部署了笔记创建和附件上传去重、编辑版本冲突检查，未发布本地位置功能。详见[部署提交](https://github.com/ximing/aimo/commit/60d588c49513bd8704df386ff1ea62a10023a367)。
+
+2026-12-29 使用 Command Line Tools 26.0.1.450 构建 API 26 手机 Release，另以独立调试包 `plus.aimo.notes.test` 1.0.0（10017）在 Mate 80 Pro Max 保留数据升级并启动。看到前台进程和系统启动事件，未在个人笔记上执行写入测试。账号切换、连续输入、后台播放、缓存和写入中断使用合成数据与模拟接口验证，真实折叠屏、长时间功耗及发布版帧率仍需另测。
 
 2026-12-26 在 macOS arm64 上完成以下检查。
 
@@ -97,7 +112,7 @@ node --test apps/harmony/tests/*.test.mjs apps/web/tests/*.test.mjs
 pnpm --filter @aimo/dto build
 pnpm --filter @aimo/server typecheck
 pnpm --filter @aimo/server build
-pnpm --filter @aimo/server test --runInBand --runTestsByPath src/__tests__/harmony-push.test.ts src/__tests__/huawei-push.test.ts
+pnpm --filter @aimo/server test --runInBand --runTestsByPath src/__tests__/harmony-push.test.ts src/__tests__/huawei-push.test.ts src/__tests__/memo-write-guard.test.ts src/__tests__/compose-and-review.test.ts
 pnpm lint
 ```
 

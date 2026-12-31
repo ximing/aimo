@@ -2,6 +2,7 @@ import { Service } from '@rabjs/react';
 import type {
   MemoWithAttachmentsDto,
   MemoListItemDto,
+  MemoLocationDto,
   CreateMemoDto,
   UpdateMemoDto,
   MemoSearchOptionsDto,
@@ -168,7 +169,8 @@ export class MemoService extends Service {
     attachments?: string[],
     relationIds?: string[],
     isPublic?: boolean,
-    tags?: string[]
+    tags?: string[],
+    location?: MemoLocationDto | null
   ) {
     try {
       const data: CreateMemoDto = {
@@ -179,6 +181,7 @@ export class MemoService extends Service {
         relationIds,
         isPublic,
         tags,
+        ...(location ? { location } : {}),
       };
       const response = await memoApi.createMemo(data);
 
@@ -248,7 +251,8 @@ export class MemoService extends Service {
     attachments?: string[],
     relationIds?: string[],
     isPublic?: boolean,
-    tags?: string[]
+    tags?: string[],
+    location?: MemoLocationDto | null
   ) {
     try {
       const data: UpdateMemoDto = {
@@ -259,6 +263,7 @@ export class MemoService extends Service {
         relationIds,
         isPublic,
         tags,
+        ...(location !== undefined ? { location } : {}),
       };
       const response = await memoApi.updateMemo(memoId, data);
 
