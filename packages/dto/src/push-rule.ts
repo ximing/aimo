@@ -2,17 +2,11 @@
  * Push Rule DTOs
  */
 
-export type PushChannelType = 'meow' | 'feishu';
+export type PushChannelType = 'feishu';
 
 export interface PushChannelConfigDto {
-  /** Channel type - 'meow' or 'feishu' */
+  /** Channel type. External option is Feishu. Device push does not use this list. */
   type: PushChannelType;
-  /** Optional nickname for the channel */
-  nickname?: string;
-  /** Message type - defaults to 'text' (only for meow) */
-  msgType?: 'text' | 'html';
-  /** Height for HTML messages (only used when msgType is 'html' for meow) */
-  htmlHeight?: number;
   /** Feishu webhook URL */
   webhookUrl?: string;
   /** Feishu signing secret (optional) */

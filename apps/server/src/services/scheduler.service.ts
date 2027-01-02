@@ -169,12 +169,9 @@ export class SchedulerService {
     }
 
     for (const channelConfig of rule.channels) {
+      if ((channelConfig as { type?: string }).type !== 'feishu') continue;
       try {
-        // If channel is text type and content is HTML, convert to plain text
-        let message = content.msg;
-        if (channelConfig.msgType === 'text' && content.isHtml) {
-          message = this.stripHtml(content.msg);
-        }
+        const message = content.isHtml ? this.stripHtml(content.msg) : content.msg;
 
         const channel = this.channelFactory.getChannel(channelConfig);
         await channel.send({
@@ -277,6 +274,7 @@ export class SchedulerService {
           // Send via external push channels if configured
           for (const rule of enabledRules) {
             for (const channelConfig of rule.channels) {
+              if ((channelConfig as { type?: string }).type !== 'feishu') continue;
               try {
                 const channel = this.channelFactory.getChannel(channelConfig);
                 await channel.send({ title: pushTitle, msg: pushBody });

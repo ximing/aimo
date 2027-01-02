@@ -1,4 +1,4 @@
-import { NumberField, Select, Switch, TextField } from '@/components/ui/controls';
+import { Select, Switch, TextField } from '@/components/ui/controls';
 import { RadioGroup, Radio } from '@headlessui/react';
 import { useState, useEffect } from 'react';
 import { useService, view } from '@rabjs/react';
@@ -8,7 +8,6 @@ import type {
   CreatePushRuleDto,
   UpdatePushRuleDto,
   PushChannelConfigDto,
-  PushChannelType,
 } from '@aimo/dto';
 import { PushRuleService } from './push-rule.service';
 
@@ -26,11 +25,6 @@ export const PushRuleFormModal = view(
     const [name, setName] = useState('');
     const [pushTime, setPushTime] = useState(9);
     const [contentType, setContentType] = useState<'daily_pick' | 'daily_memos'>('daily_pick');
-    const [channelType, setChannelType] = useState<PushChannelType>('meow');
-    const [nickname, setNickname] = useState('');
-    const [msgType, setMsgType] = useState<'text' | 'html'>('html');
-    const [htmlHeight, setHtmlHeight] = useState(500);
-    // Feishu specific
     const [webhookUrl, setWebhookUrl] = useState('');
     const [secret, setSecret] = useState('');
     const [enabled, setEnabled] = useState(true);
@@ -45,23 +39,18 @@ export const PushRuleFormModal = view(
         setPushTime(editRule.pushTime);
         setContentType(editRule.contentType);
         const channel = editRule.channels[0];
-        if (channel) {
-          setChannelType(channel.type);
-          setNickname(channel.nickname || '');
-          setMsgType(channel.msgType || 'html');
-          setHtmlHeight(channel.htmlHeight || 500);
+        if (channel?.type === 'feishu') {
           setWebhookUrl(channel.webhookUrl || '');
           setSecret(channel.secret || '');
+        } else {
+          setWebhookUrl('');
+          setSecret('');
         }
         setEnabled(editRule.enabled);
       } else {
         setName('');
         setPushTime(9);
         setContentType('daily_pick');
-        setChannelType('meow');
-        setNickname('');
-        setMsgType('html');
-        setHtmlHeight(500);
         setWebhookUrl('');
         setSecret('');
         setEnabled(true);
@@ -102,34 +91,15 @@ export const PushRuleFormModal = view(
         return;
       }
 
-      if (channelType === 'meow') {
-        if (!nickname.trim()) {
-          setError('请输入推送昵称');
-          return;
-        }
-      } else if (channelType === 'feishu') {
-        if (!webhookUrl.trim()) {
-          setError('请输入飞书 webhook 地址');
-          return;
-        }
+      const webhook = webhookUrl.trim();
+      if (!webhook && secret.trim()) {
+        setError('填写了签名密钥时，需要同时填写飞书 webhook 地址');
+        return;
       }
 
-      const channels: PushChannelConfigDto[] = [];
-
-      if (channelType === 'meow') {
-        channels.push({
-          type: 'meow',
-          nickname: nickname.trim(),
-          msgType,
-          htmlHeight: msgType === 'html' ? htmlHeight : undefined,
-        });
-      } else if (channelType === 'feishu') {
-        channels.push({
-          type: 'feishu',
-          webhookUrl: webhookUrl.trim(),
-          secret: secret.trim() || undefined,
-        });
-      }
+      const channels: PushChannelConfigDto[] = webhook
+        ? [{ type: 'feishu', webhookUrl: webhook, secret: secret.trim() || undefined }]
+        : [];
 
       try {
         setLoading(true);
@@ -259,96 +229,34 @@ export const PushRuleFormModal = view(
             </div>
 
             <div>
+              <p className="mb-2 text-sm text-gray-500 dark:text-gray-400">
+                到点还会发给已登记的华为设备。飞书群是另外的可选渠道。
+              </p>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                推送渠道
+                飞书 Webhook 地址 <span className="text-xs text-gray-500">(可选)</span>
               </label>
-              <Select<PushChannelType>
-                label="推送渠道"
-                value={channelType}
-                onChange={setChannelType}
-                options={[
-                  { value: 'meow', label: 'MeoW' },
-                  { value: 'feishu', label: '飞书群' },
-                ]}
+              <TextField
+                type="text"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxx"
               />
             </div>
 
-            {channelType === 'meow' && (
-              <>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    推送昵称
-                  </label>
-                  <TextField
-                    type="text"
-                    value={nickname}
-                    onChange={(e) => setNickname(e.target.value)}
-                    placeholder="你的昵称"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    消息类型
-                  </label>
-                  <Select<'text' | 'html'>
-                    label="消息类型"
-                    value={msgType}
-                    onChange={setMsgType}
-                    options={[
-                      { value: 'html', label: 'HTML' },
-                      { value: 'text', label: '纯文本' },
-                    ]}
-                  />
-                </div>
-
-                {msgType === 'html' && (
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                      HTML 高度
-                    </label>
-                    <NumberField
-                      label="HTML 高度"
-                      value={htmlHeight}
-                      onChange={setHtmlHeight}
-                      min={100}
-                      max={1000}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-
-            {channelType === 'feishu' && (
-              <>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Webhook 地址 <span className="text-red-500">*</span>
-                  </label>
-                  <TextField
-                    type="text"
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxx"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    签名密钥 <span className="text-xs text-gray-500">(可选)</span>
-                  </label>
-                  <TextField
-                    type="text"
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    placeholder="飞书机器人签名密钥"
-                  />
-                  <p className="mt-1 text-xs text-gray-500">
-                    如在飞书机器人设置了签名校验，请填写密钥
-                  </p>
-                </div>
-              </>
-            )}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                签名密钥 <span className="text-xs text-gray-500">(可选)</span>
+              </label>
+              <TextField
+                type="text"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+                placeholder="飞书机器人签名密钥"
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                如在飞书机器人设置了签名校验，请填写密钥
+              </p>
+            </div>
 
             {editRule && (
               <div>

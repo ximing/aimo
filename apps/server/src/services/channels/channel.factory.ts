@@ -1,17 +1,12 @@
 import { Service } from 'typedi';
 
 import { FeishuChannel, type FeishuChannelConfig } from './feishu.channel.js';
-import { MeowChannel, type MeowChannelConfig } from './meow.channel.js';
 import { PushChannel } from './push-channel.interface.js';
 
-export type ChannelType = 'meow' | 'feishu';
+export type ChannelType = 'feishu';
 
 export interface ChannelConfig {
   type: ChannelType;
-  nickname?: string;
-  msgType?: 'text' | 'html';
-  htmlHeight?: number;
-  // Feishu specific
   webhookUrl?: string;
   secret?: string;
 }
@@ -30,15 +25,6 @@ export class ChannelFactory {
    */
   getChannel(config: ChannelConfig): PushChannel {
     switch (config.type) {
-      case 'meow': {
-        const meowConfig: MeowChannelConfig = {
-          nickname: config.nickname,
-          msgType: config.msgType,
-          htmlHeight: config.htmlHeight,
-        };
-        return new MeowChannel(meowConfig);
-      }
-
       case 'feishu': {
         if (!config.webhookUrl) {
           throw new Error('Feishu webhook URL is required');
